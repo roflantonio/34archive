@@ -47,11 +47,11 @@ jobs:
             $setup = Start-Process $installer -ArgumentList '/silent', '/install' -Wait -PassThru
             if ($setup.ExitCode -ne 0) { throw "WebView2 installer failed with exit code $($setup.ExitCode)" }
           }
-          $process = Start-Process -FilePath .\dist\browser\34archive.Browser.exe -ArgumentList '--self-test' -Wait -PassThru
-          if ($process.ExitCode -ne 0) {
+          python tests/dock_browser_ui.py dist/browser/34archive.Browser.exe
+          if ($LASTEXITCODE -ne 0) {
             $log = Join-Path $env:TEMP '34archive-browser-test.log'
             if (Test-Path $log) { Get-Content $log }
-            throw "34archive browser test failed with exit code $($process.ExitCode)"
+            throw "34archive embedded browser test failed"
           }
       - name: Package the application
         run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name 34archive app.py

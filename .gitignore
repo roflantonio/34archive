@@ -9,3 +9,5 @@ dist/
 Telegram Archive/
 browser/bin/
 browser/obj/
+
+browser/personal-api.json

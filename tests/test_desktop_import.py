@@ -4,9 +4,9 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from desktop_import import import_channel, source_file
+from desktop_import import import_channel, import_export_files, source_file
 from duplicates import scan
-from storage import INDEX, open_database, put_in_trash
+from storage import INDEX, open_database, put_in_trash, refresh_indexes
 
 
 def do_nothing(*_args):
@@ -140,3 +140,49 @@ class DesktopImportTests(unittest.TestCase):
         self.assertEqual(list((folder / "Документы").iterdir()), [])
         self.assertEqual(self.run_import()[2:], (1, 0))
         self.assertEqual(next((folder / "Документы").iterdir()).stat().st_size, 1024 * 1024 + 17)
+
+
+    def test_accepts_telegram_hex_escapes_without_changing_literal_backslashes(self):
+        content = r"""{"name":"Channel","id":1234567890,"type":"private_channel",
+            "messages":[{"id":1,"text":"\x3Ccaption> \\x3c"}]}"""
+        self.source.write_text(content, encoding="utf-8")
+        folder, posts, _, _ = self.run_import()
+        self.assertEqual(posts, 1)
+        self.assertIn(r"&lt;caption&gt; \x3c", (folder / INDEX).read_text(encoding="utf-8"))
+        self.assertEqual(self.source.read_text(encoding="utf-8"), content)
+
+    def test_import_utf16_export(self):
+        self.write_export([{"id":1,"text":"Канал"}])
+        text = self.source.read_text(encoding="utf-8")
+        self.source.write_text(text, encoding="utf-16")
+        folder, posts, _, _ = self.run_import()
+        self.assertEqual(posts, 1)
+        self.assertIn("Канал", (folder / INDEX).read_text(encoding="utf-8"))
+
+    def test_media_recovery_keeps_originals_and_avoids_telegram_thumbnails(self):
+        broken = '{"type":"private_channel","id":1234567890,"messages":[{"id":'
+        self.source.write_text(broken, encoding="utf-8")
+        photo = self.media("photos/photo_1@19-01-2026_05-10-00.jpg", b"image")
+        self.media("video_files/video.mp4", b"video")
+        thumbnail = self.media("video_files/video.mp4_thumb.jpg", b"cover")
+        self.media("photos/real_thumb.jpg", b"real image")
+        self.media("animations/loop.mp4", b"animation")
+        self.media("files/part.tmp", b"incomplete")
+
+        with self.assertRaisesRegex(ValueError, "неполный.*строка.*Только файлы"):
+            self.run_import()
+        folder, found, copied = import_export_files(self.export, self.root, do_nothing, do_nothing)
+        self.assertEqual((found, copied), (4, 4))
+        self.assertEqual((folder / "Изображения" / photo.name).read_bytes(), b"image")
+        self.assertEqual((folder / "Видео" / "video.mp4").read_bytes(), b"video")
+        self.assertEqual((folder / "GIF" / "loop.mp4").read_bytes(), b"animation")
+        self.assertFalse((folder / "Видео" / thumbnail.name).exists())
+        self.assertTrue(thumbnail.is_file())
+        self.assertEqual(self.source.read_text(encoding="utf-8"), broken)
+        self.assertEqual(import_export_files(self.export, self.root, do_nothing, do_nothing)[1:], (4, 0))
+
+        put_in_trash(self.root, [folder / "Изображения" / photo.name])
+        self.assertEqual(import_export_files(self.export, self.root, do_nothing, do_nothing)[2], 0)
+        self.assertFalse((folder / "Изображения" / photo.name).exists())
+        self.assertEqual(refresh_indexes([folder]), [])
+        self.assertFalse((folder / INDEX).exists())

@@ -19,13 +19,14 @@ from PIL import Image, ImageOps, ImageTk
 from appearance import ACCENT, BG, FONT, INK, MUTED, OUTLINE, SIDEBAR, SURFACE
 from duplicates import STILL_EXTENSIONS, media_paths
 from picture_viewer import PictureViewer
-from storage import CATEGORIES, channel_folders
+from storage import CATEGORIES, FILES_EXPORT_SUFFIX, channel_folders
 
 PAGE_SIZE = 12
 ALL_CATEGORIES = "Все типы"
 ALL_DATES = "Все даты"
 NO_DATE = "Без даты"
 ALL_ALBUMS = "Все альбомы"
+RECOVERED_ALBUM = "Файлы экспорта"
 BROWSER_ALBUMS = {
     "Канал Rule34": "Коллекция браузера",
     "Канал Rule34 — Нету в ТГК": "Нету в ТГК",
@@ -52,7 +53,8 @@ class Media:
 
     @property
     def album(self):
-        return BROWSER_ALBUMS.get(self.path.parent.parent.name)
+        folder = self.path.parent.parent.name
+        return RECOVERED_ALBUM if folder.endswith(FILES_EXPORT_SUFFIX) else BROWSER_ALBUMS.get(folder)
 
     @property
     def name(self):
@@ -226,7 +228,8 @@ class Gallery:
         self.cache.clear()
         albums = {item.album for item in items if item.album is not None}
         if albums:
-            self.album_box.configure(values=(ALL_ALBUMS, *(name for name in BROWSER_ALBUMS.values() if name in albums)))
+            choices = (*BROWSER_ALBUMS.values(), RECOVERED_ALBUM)
+            self.album_box.configure(values=(ALL_ALBUMS, *(name for name in choices if name in albums)))
             self.album_box.pack(side="left", padx=(7, 0), before=self.date_box)
         else:
             self.album_box.pack_forget()

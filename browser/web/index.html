@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src https://rule34.xxx https://*.rule34.xxx; media-src https://rule34.xxx https://*.rule34.xxx; form-action 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://rule34.xxx https://*.rule34.xxx; media-src https://rule34.xxx https://*.rule34.xxx; form-action 'none'; base-uri 'none'">
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
   <title>34archive — браузер</title>
@@ -11,10 +11,11 @@
 <body>
   <header class="chrome">
     <div class="header">
-      <div class="brand">34archive <span>Браузер</span></div>
+      <div class="brand"><span class="source-logo"><img src="rule34-logo.png" alt="Rule34"></span></div>
       <div class="header-actions">
         <span id="stats" class="muted"></span>
         <span class="adblock">Adblock включён</span>
+        <button type="button" data-action="api" id="api">API источника</button>
         <button type="button" data-action="album">Нету в ТГК</button>
         <button type="button" data-action="settings">Telegram</button>
       </div>

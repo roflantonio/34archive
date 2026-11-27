@@ -22,6 +22,7 @@ function setWorkspace(state) {
   byId("back").disabled = !state.back;
   byId("forward").disabled = !state.forward;
   byId("stats").textContent = "Просмотрено " + state.viewed + " · Сохранено " + state.saved;
+  byId("api").textContent = state.connected ? "API настроен" : "API источника";
   byId("tabs").replaceChildren(...state.tabs.map((tab, index) => {
     const button = node("button", "", tab.title);
     button.setAttribute("aria-current", index === state.tab);
@@ -34,9 +35,18 @@ function setStatus(message) {
   byId("status").textContent = message || "";
 }
 
-function showMessage(message) {
+function showMessage(message, connect = false) {
   byId("tag-bar").hidden = true;
-  byId("content").replaceChildren(node("p", "empty", message));
+  const panel = node("div", "empty");
+  if (connect) {
+    const logo = node("img", "empty-logo");
+    logo.src = "rule34-logo.png";
+    logo.alt = "Rule34";
+    panel.append(logo);
+  }
+  panel.append(node("p", "", message));
+  if (connect) panel.append(makeButton("Подключить API", "primary", () => send("api")));
+  byId("content").replaceChildren(panel);
 }
 
 function makeButton(text, css, call) {
@@ -171,7 +181,7 @@ bridge.addEventListener("message", event => {
       }
       break;
     case "error":
-      showMessage(message.message);
+      showMessage(message.message, message.connect);
       break;
     case "status":
       setStatus(message.message);

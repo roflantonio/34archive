@@ -18,6 +18,9 @@ namespace ArchiveBrowser
                 ? Path.Combine(Path.GetTempPath(), "34archive-browser-" + Guid.NewGuid().ToString("N"))
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "34archive", "browser");
             int flag = Array.IndexOf(arguments, "--archive");
+            int parentFlag = Array.IndexOf(arguments, "--parent");
+            IntPtr parent = parentFlag >= 0 && parentFlag + 1 < arguments.Length &&
+                long.TryParse(arguments[parentFlag + 1], out long handle) ? new IntPtr(handle) : IntPtr.Zero;
             string archive = flag >= 0 && flag + 1 < arguments.Length ? arguments[flag + 1] :
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Telegram Archive");
             Directory.CreateDirectory(directory);
@@ -28,7 +31,7 @@ namespace ArchiveBrowser
                     Tests.Run(directory).GetAwaiter().GetResult();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                using (var window = new BrowserWindow(directory, archive, smoke))
+                using (var window = new BrowserWindow(directory, archive, smoke, parent))
                 {
                     using (var timer = new System.Windows.Forms.Timer { Interval = 29000 })
                     {
@@ -105,6 +108,24 @@ namespace ArchiveBrowser
             var loaded = storage.ReadWorkspace();
             Assert(loaded.Groups[0].Name == "Посмотреть позже" && loaded.Viewed[0] == 32, "persistent workspace");
 
+            string bootstrap = Path.Combine(directory, "personal-api.json");
+            var api = new Rule34Settings { ApiKey = "fixture_key_for_api_test", UserId = "123456" };
+            File.WriteAllText(bootstrap, BrowserStorage.Json.Serialize(api));
+            var parsedSettings = storage.PrepareRule34(bootstrap);
+            Assert(parsedSettings.Configured && storage.ReadRule34().ApiKey == api.ApiKey && !File.Exists(bootstrap),
+                   "personal API initialization");
+            Assert(!Rule34Client.NormalizePage(post.Address + "&api_key=fixture").Contains("api_key"),
+                   "query credentials never persisted with tab addresses");
+            var apiHandler = new RecordedApi();
+            using (var apiSite = new Rule34Client(apiHandler))
+            {
+                SitePage apiPost = await apiSite.Load(post.Address, CancellationToken.None, api);
+                Assert(apiPost.Media.EndsWith("sample.webp") && apiPost.Tags.Count == 2,
+                       "official API post parsing");
+                Assert(apiHandler.Host == "api.rule34.xxx" && apiHandler.PostId == "32" &&
+                       apiHandler.GotSettings, "credentials and post ID sent only to official API");
+            }
+
             string image = Path.Combine(directory, "sample.jpg");
             File.WriteAllBytes(image, new byte[] { 1, 2, 3 });
             var settings = new BotSettings { Token = "100000:synthetic_token_for_unit_test", Chat = "-100123456" };
@@ -174,6 +195,25 @@ namespace ArchiveBrowser
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new ByteArrayContent(new byte[] { 1, 2, 3 })
+                });
+            }
+        }
+
+        private sealed class RecordedApi : HttpMessageHandler
+        {
+            public string Host { get; private set; }
+            public string PostId { get; private set; }
+            public bool GotSettings { get; private set; }
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                Host = request.RequestUri.Host;
+                PostId = BrowserPolicy.QueryValue(request.RequestUri, "id");
+                GotSettings = BrowserPolicy.QueryValue(request.RequestUri, "user_id") == "123456" &&
+                    BrowserPolicy.QueryValue(request.RequestUri, "api_key") == "fixture_key_for_api_test";
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("[{\"id\":32,\"file_url\":\"https://static.rule34.xxx/sample.webp\"," +
+                                                "\"tags\":\"example second_tag\",\"created_at\":\"2026-11-23T10:00:00Z\"}]")
                 });
             }
         }

@@ -17,6 +17,7 @@ CATEGORIES = (
 TRASH = ".34archive-trash"
 INDEX = "Публикации.html"
 IMPORTED_CHANNEL_SUFFIX = " (экспорт)"
+FILES_EXPORT_SUFFIX = " (файлы экспорта)"
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]')
 
 
@@ -168,6 +169,8 @@ def export_index(folder, db):
 def refresh_indexes(folders):
     failures = []
     for folder in sorted(set(folders)):
+        if folder.name.endswith(FILES_EXPORT_SUFFIX):
+            continue
         if (folder / ".34archive.sqlite3").is_file():
             try:
                 with closing(open_database(folder)) as db:

@@ -20,9 +20,11 @@ import desktop_import
 import duplicates
 import media_library
 import telegram_archive as telegram
-from appearance import FONT, INK, MUTED, SIDEBAR, SURFACE, Navigation, Sounds, apply_theme
+from appearance import (
+    ACCENT, BG, FONT, INK, MUTED, SIDEBAR, SURFACE, Navigation, Sounds, apply_theme, nav_icon, pill,
+)
 from storage import (
-    INDEX, archive_lock, atomic_text, channel_folders, purge_files, put_in_trash, refresh_indexes,
+    FILES_EXPORT_SUFFIX, INDEX, archive_lock, atomic_text, channel_folders, purge_files, put_in_trash, refresh_indexes,
     restore_files, trash_entries,
 )
 
@@ -122,7 +124,7 @@ class App:
 
     def build(self):
         self.window.title("34archive — архив Telegram")
-        self.window.geometry("1195x770")
+        self.window.geometry("1230x790")
         self.window.minsize(1000, 650)
         apply_theme(self.window)
 
@@ -136,19 +138,20 @@ class App:
         )
         sound_toggle.pack(side="bottom", fill="x", padx=13, pady=15)
 
-        layout = ttk.Frame(self.window, padding=(21, 15))
+        layout = ttk.Frame(self.window, padding=(25, 19))
         layout.pack(side="left", fill="both", expand=True)
 
-        ttk.Label(layout, textvariable=self.page_title, font=(FONT, 23, "bold")).pack(
+        ttk.Label(layout, textvariable=self.page_title, font=(FONT, 26, "bold")).pack(
             anchor="w", pady=(0, 12)
         )
-        directory = ttk.Frame(layout)
-        directory.pack(fill="x", pady=(0, 13))
-        ttk.Label(directory, text="Папка архива", style="Muted.TLabel").pack(side="left", padx=(0, 11))
+        self.archive_toolbar = ttk.Frame(layout, style="Panel.TFrame", padding=(12, 7))
+        directory = self.archive_toolbar
+        directory.pack(fill="x", pady=(0, 14))
+        ttk.Label(directory, text="Папка архива", style="Muted.Panel.TLabel").pack(side="left", padx=(0, 11))
         entry = ttk.Entry(directory, textvariable=self.directory)
         entry.pack(side="left", fill="x", expand=True)
         entry.bind("<Return>", lambda _: self.refresh_gallery() if self.active_page == "gallery" else None)
-        self.button(directory, "Выбрать…", self.choose_folder).pack(side="left", padx=6)
+        self.button(directory, "Сменить…", self.choose_folder).pack(side="left", padx=6)
         self.button(directory, "Открыть папку", self.open_root).pack(side="left")
 
         body = ttk.Frame(layout)
@@ -157,15 +160,15 @@ class App:
         body.columnconfigure(0, weight=1)
 
         self.pages = {}
-        for key, label, icon, method in (
-            ("gallery", "Медиатека", "▦", self.gallery_tab),
-            ("browser", "Браузер", "◇", self.browser_tab),
-            ("import", "Импорт", "⇩", self.import_tab),
-            ("download", "Выгрузка", "↻", self.download_tab),
-            ("duplicates", "Дубликаты", "▣", self.duplicates_tab),
-            ("trash", "Корзина", "⊟", self.trash_tab),
+        for key, label, method in (
+            ("gallery", "Медиатека", self.gallery_tab),
+            ("browser", "Браузер", self.browser_tab),
+            ("import", "Импорт", self.import_tab),
+            ("download", "Выгрузка", self.download_tab),
+            ("duplicates", "Дубликаты", self.duplicates_tab),
+            ("trash", "Корзина", self.trash_tab),
         ):
-            self.navigation.add(key, label, icon)
+            self.navigation.add(key, label)
             page = ttk.Frame(body)
             page.grid(row=0, column=0, sticky="nsew")
             page.grid_remove()
@@ -176,9 +179,7 @@ class App:
         footer.pack(fill="x", pady=(10, 0))
         ttk.Label(footer, textvariable=self.status, style="Muted.TLabel", wraplength=550).pack(side="left")
         self.stop_button = ttk.Button(footer, text="Остановить", command=self.stop, state="disabled")
-        self.stop_button.pack(side="right")
         self.progress = ttk.Progressbar(footer, mode="determinate", length=110, maximum=100)
-        self.progress.pack(side="right", padx=(12, 8))
 
         try:
             has_archive = next(channel_folders(self.root()), None) is not None
@@ -195,18 +196,23 @@ class App:
         )
 
     def browser_tab(self, page):
-        ttk.Label(
-            page, text="Поиск по тегам, группы вкладок и сохранение в коллекцию.",
-            style="Muted.TLabel",
-        ).pack(anchor="w", pady=(2, 12))
-        self.button(page, "Открыть окно браузера", self.open_browser, accent=True).pack(anchor="w")
+        self.browser_surface = tk.Frame(page, bg=BG, bd=0, highlightthickness=0)
+        self.browser_surface.pack(fill="both", expand=True)
+        self.browser_placeholder = ttk.Frame(self.browser_surface, style="Panel.TFrame", padding=22)
+        self.browser_placeholder.pack(fill="x", pady=(4, 0))
+        self.browser_message = tk.StringVar(value="Подключение браузера…")
+        ttk.Label(self.browser_placeholder, textvariable=self.browser_message, style="Panel.TLabel").pack(
+            anchor="w", pady=(0, 8)
+        )
+        self.button(self.browser_placeholder, "Запустить", self.open_browser, accent=True).pack(anchor="w")
 
     def open_browser(self):
+        if self.closing or self.active_page != "browser":
+            return
         if sys.platform != "win32":
-            messagebox.showinfo("Браузер", "Окно браузера доступно в версии для Windows.", parent=self.window)
+            self.browser_message.set("Встроенный браузер доступен в сборке для Windows.")
             return
         if self.browser_process is not None and self.browser_process.poll() is None:
-            self.status.set("Окно браузера уже открыто")
             return
         try:
             root = self.root()
@@ -217,11 +223,15 @@ class App:
             binary = directory / "34archive.Browser.exe"
             if not binary.is_file():
                 raise FileNotFoundError("Распакуйте ZIP целиком, включая папку browser.")
-            self.browser_process = subprocess.Popen([str(binary), "--archive", str(root)])
+            self.browser_surface.update_idletasks()
+            parent = str(self.browser_surface.winfo_id())
+            self.browser_placeholder.pack_forget()
+            self.browser_process = subprocess.Popen([str(binary), "--archive", str(root), "--parent", parent])
         except (OSError, ValueError) as error:
-            messagebox.showerror("Браузер", explain(error), parent=self.window)
+            self.browser_message.set(explain(error))
+            self.browser_placeholder.pack(fill="x", pady=(4, 0))
             return
-        self.status.set("Окно браузера открыто")
+        self.status.set("Браузер подключён к выбранному архиву")
         self.window.after(1200, self.watch_browser)
 
     def watch_browser(self):
@@ -229,6 +239,8 @@ class App:
             self.window.after(1200, self.watch_browser)
             return
         self.browser_process = None
+        self.browser_message.set("Браузер закрыт. Его можно открыть снова.")
+        self.browser_placeholder.pack(fill="x", pady=(4, 0))
         self.gallery_dirty = True
         if self.active_page == "gallery" and not self.closing:
             self.refresh_gallery()
@@ -238,12 +250,16 @@ class App:
         if previous != key:
             if previous is not None:
                 self.pages[previous][0].grid_remove()
+                if previous == "browser":
+                    self.gallery_dirty = True
                 self.sounds.play("select")
             page, title = self.pages[key]
             page.grid()
             self.page_title.set(title)
             self.navigation.select(key)
             self.active_page = key
+            if key == "browser":
+                self.window.after_idle(self.open_browser)
         if key == "gallery":
             try:
                 if self.gallery_dirty or self.gallery_root != self.root():
@@ -293,30 +309,61 @@ class App:
             messagebox.showerror("Настройки", explain(error), parent=self.window)
 
     def import_tab(self, page):
-        page.columnconfigure(1, weight=1)
-        ttk.Label(
-            page,
-            text="В Telegram Desktop откройте канал и выберите ⋯ → Экспорт истории чата.\n"
-                 "Отметьте нужные типы файлов и выберите формат JSON.",
-            justify="left",
-            wraplength=670,
-        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 16))
+        panel = ttk.Frame(page, style="Panel.TFrame", padding=(22, 21))
+        panel.pack(fill="x", pady=(0, 14))
+        panel.columnconfigure(0, weight=1)
+        title = tk.Frame(panel, bg=SURFACE)
+        title.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        mark = tk.Canvas(title, width=50, height=50, bg=SURFACE, highlightthickness=0, bd=0)
+        mark.pack(side="left", padx=(0, 13))
+        pill(mark, 1, 1, 49, 49, 14, fill="#352b58")
+        nav_icon(mark, "import", ACCENT, 16, 16)
+        headings = tk.Frame(title, bg=SURFACE)
+        headings.pack(side="left", anchor="w")
+        ttk.Label(headings, text="Импорт из Telegram Desktop", style="PanelTitle.TLabel").pack(anchor="w")
+        ttk.Label(headings, text="История публикаций, подписи и вложения", style="Muted.Panel.TLabel").pack(anchor="w")
 
-        ttk.Label(page, text="Файл экспорта").grid(row=1, column=0, sticky="w", padx=(0, 12))
-        ttk.Entry(page, textvariable=self.export_path).grid(row=1, column=1, sticky="ew")
-        self.button(page, "Выбрать result.json…", self.choose_export).grid(
-            row=1, column=2, padx=(8, 0), sticky="ew"
+        ttk.Label(
+            panel,
+            text="Откройте канал в Telegram Desktop → Экспорт истории чата → JSON. Затем выберите result.json.",
+            style="Muted.Panel.TLabel", wraplength=760, justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 17))
+        ttk.Label(panel, text="Файл экспорта", style="Panel.TLabel").grid(
+            row=2, column=0, sticky="w", pady=(0, 6)
         )
-        controls = ttk.Frame(page)
-        controls.grid(row=2, column=0, columnspan=3, sticky="ew", pady=14)
+        ttk.Entry(panel, textvariable=self.export_path).grid(row=3, column=0, sticky="ew", padx=(0, 8))
+        self.button(panel, "Обзор…", self.choose_export).grid(row=3, column=1, sticky="e")
+        controls = tk.Frame(panel, bg=SURFACE)
+        controls.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(14, 0))
         self.button(controls, "Импортировать", self.import_export, accent=True).pack(side="left")
         self.button(controls, "Открыть публикации", self.open_publications).pack(side="left", padx=8)
-        ttk.Checkbutton(
-            controls, text="Искать дубликаты после импорта", variable=self.auto_scan
-        ).pack(side="left", padx=8)
-        ttk.Label(page, textvariable=self.import_summary, style="Muted.TLabel", wraplength=670).grid(
-            row=3, column=0, columnspan=3, sticky="w"
+
+        recovery = ttk.Frame(page, style="Panel.TFrame", padding=(22, 16))
+        recovery.pack(fill="x", pady=(0, 12))
+        recovery.columnconfigure(0, weight=1)
+        ttk.Label(recovery, text="Медиа из папки экспорта", style="Panel.TLabel",
+                  font=(FONT, 12, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            recovery, text="Если JSON не читается, можно сохранить файлы без подписей.",
+            style="Muted.Panel.TLabel", wraplength=440, justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(3, 0))
+        self.button(recovery, "Только файлы", self.import_files).grid(
+            row=0, column=1, rowspan=2, sticky="e", padx=(10, 0)
         )
+
+        feedback = ttk.Frame(page, style="Panel.TFrame", padding=(17, 10))
+        feedback.pack(fill="x")
+        self.import_feedback_label = ttk.Label(
+            feedback, textvariable=self.import_summary, style="Muted.Panel.TLabel",
+            wraplength=730, justify="left",
+        )
+        self.import_feedback_label.pack(anchor="w")
+        self.import_feedback_label.pack_forget()
+        ttk.Checkbutton(
+            page, text="Искать дубликаты после импорта", variable=self.auto_scan
+        ).pack(anchor="w", pady=(7, 0))
+        self.import_status_card = feedback
+        feedback.pack_forget()
 
     def download_tab(self, page):
         page.columnconfigure(1, weight=1)
@@ -441,6 +488,8 @@ class App:
         try:
             folder = Path(self.last_folder)
             index = folder / INDEX
+            if folder.parent == self.root() and folder.name.endswith(FILES_EXPORT_SUFFIX):
+                raise ValueError("Для списка публикаций нужен читаемый result.json. Вложения доступны в медиатеке.")
             if not index.is_file() or folder.parent != self.root():
                 raise ValueError("Сначала импортируйте архив или скачайте канал в выбранную папку.")
             reveal(index)
@@ -473,7 +522,7 @@ class App:
             except queue.Empty:
                 continue
 
-    def start(self, text, run, done):
+    def start(self, text, run, done, on_error=None):
         if self.busy:
             return
         self.busy = True
@@ -482,6 +531,8 @@ class App:
         for button in self.buttons:
             button.state(["disabled"])
         self.stop_button.state(["!disabled"])
+        self.stop_button.pack(side="right")
+        self.progress.pack(side="right", padx=(12, 8))
 
         def worker():
             try:
@@ -489,7 +540,7 @@ class App:
             except Stopped:
                 self.events.put(("stopped", None))
             except Exception as error:
-                self.events.put(("error", explain(error)))
+                self.events.put(("error", (explain(error), on_error)))
             else:
                 self.events.put(("result", (done, result)))
             finally:
@@ -529,8 +580,12 @@ class App:
                 elif kind == "error":
                     self.status.set("Операция прервана")
                     if not self.closing:
-                        self.log_event(value)
-                        messagebox.showerror("34archive", value, parent=self.window)
+                        message, handler = value
+                        self.log_event(message)
+                        if handler is None:
+                            messagebox.showerror("34archive", message, parent=self.window)
+                        else:
+                            handler(message, error=True)
                 elif kind == "stopped":
                     self.status.set("Операция остановлена")
                     self.log_event("Операция остановлена. Сохранённые файлы остались в архиве.")
@@ -549,6 +604,8 @@ class App:
                         button.state(["!disabled"])
                     self.stop_button.state(["disabled"])
                     self.progress["value"] = 0
+                    self.stop_button.pack_forget()
+                    self.progress.pack_forget()
                     if self.scan_after_task:
                         self.scan_after_task = False
                         self.window.after_idle(self.scan_automatically)
@@ -633,21 +690,60 @@ class App:
             if not source.is_file() or source.suffix.lower() != ".json":
                 raise ValueError("Выберите result.json в папке экспорта Telegram Desktop.")
         except (OSError, ValueError) as error:
-            messagebox.showerror("Импорт", explain(error), parent=self.window)
+            self.import_feedback(explain(error), error=True)
             return
 
         def run():
             with archive_lock(root):
                 return desktop_import.import_channel(source, root, self.report, self.check)
 
-        self.start("Чтение экспорта Telegram Desktop…", run, self.imported)
+        self.import_feedback("")
+        self.start("Чтение экспорта Telegram Desktop…", run, self.imported, self.import_feedback)
+
+    def import_files(self):
+        try:
+            root = self.root()
+            chosen = self.export_path.get().strip()
+            source = Path(chosen).expanduser() if chosen else None
+            if source and (source.is_file() or source.suffix.lower() == ".json"):
+                source = source.parent
+            if source is None or not source.is_dir():
+                directory = filedialog.askdirectory(parent=self.window, title="Папка экспорта Telegram Desktop")
+                if not directory:
+                    return
+                source = Path(directory)
+        except (OSError, ValueError) as error:
+            self.import_feedback(explain(error), error=True)
+            return
+
+        def run():
+            with archive_lock(root):
+                return desktop_import.import_export_files(source, root, self.report, self.check)
+
+        self.import_feedback("")
+        self.start("Поиск скачанных вложений…", run, self.imported_files, self.import_feedback)
+
+    def import_feedback(self, message, error=False):
+        self.import_summary.set(message)
+        self.import_feedback_label.configure(style="Attention.Panel.TLabel" if error else "Muted.Panel.TLabel")
+        if message:
+            self.import_status_card.pack(fill="x", pady=(8, 0))
+            self.import_feedback_label.pack(anchor="w")
+        else:
+            self.import_status_card.pack_forget()
+
+    def imported_files(self, result):
+        folder, count, copied = result
+        summary = f"Файлов найдено · {count}     Скопировано · {copied}\nОткройте альбом «Файлы экспорта» в медиатеке."
+        self.import_feedback(summary)
+        self.archive_ready(folder, summary)
 
     def imported(self, result):
         folder, posts, files, skipped = result
         summary = f"Публикаций обработано · {posts}   Файлов скопировано · {files}"
         if skipped:
             summary += f"\nПостов с пропущенными вложениями · {skipped}. Причины указаны в списке публикаций."
-        self.import_summary.set(summary)
+        self.import_feedback(summary)
         self.archive_ready(folder, summary)
 
     def download(self):

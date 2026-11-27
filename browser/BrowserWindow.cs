@@ -34,6 +34,9 @@ namespace ArchiveBrowser
         private readonly Dictionary<string, SitePage> pages = new Dictionary<string, SitePage>();
         private readonly Collection collection;
         private readonly bool smoke;
+        private readonly IntPtr parent;
+        private DockedWindow docking;
+        private Rule34Settings api;
         private CancellationTokenSource pending;
         private SitePage active;
         private bool collecting;
@@ -43,18 +46,26 @@ namespace ArchiveBrowser
         private TabGroup Group => workspace.Groups[workspace.ActiveGroup];
         private TabData Tab => Group.Tabs[Group.ActiveTab];
 
-        public BrowserWindow(string directory, string archive, bool smoke)
+        public BrowserWindow(string directory, string archive, bool smoke, IntPtr parent)
         {
             this.smoke = smoke;
+            this.parent = parent;
             storage = new BrowserStorage(directory);
+            api = smoke ? new Rule34Settings() :
+                storage.PrepareRule34(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "personal-api.json"));
             workspace = storage.ReadWorkspace();
             collection = new Collection(archive, site, botClient);
             EnsureTab();
             Text = "34archive — браузер";
             ClientSize = new Size(1210, 820);
-            MinimumSize = new Size(820, 620);
+            MinimumSize = parent == IntPtr.Zero ? new Size(820, 620) : Size.Empty;
             BackColor = Color.FromArgb(15, 21, 34);
-            StartPosition = FormStartPosition.CenterScreen;
+            StartPosition = parent == IntPtr.Zero ? FormStartPosition.CenterScreen : FormStartPosition.Manual;
+            if (parent != IntPtr.Zero)
+            {
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+            }
             Controls.Add(web);
             Shown += async (_, __) => await Initialize();
         }
@@ -69,6 +80,8 @@ namespace ArchiveBrowser
         {
             try
             {
+                if (parent != IntPtr.Zero)
+                    docking = new DockedWindow(this, parent);
                 string options = "--disable-background-networking --disable-sync --disable-extensions " +
                     "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE rule34.xxx, EXCLUDE *.rule34.xxx, EXCLUDE " + LocalHost + "\"";
                 var environment = await CoreWebView2Environment.CreateAsync(
@@ -227,6 +240,16 @@ namespace ArchiveBrowser
                     case "collect":
                         await Collect();
                         break;
+                    case "api":
+                        using (var dialog = new Rule34Dialog(api))
+                            if (dialog.ShowDialog(this) == DialogResult.OK)
+                            {
+                                storage.SaveRule34(dialog.Value);
+                                api = dialog.Value;
+                                pages.Clear();
+                                await LoadCurrent(refresh: true);
+                            }
+                        break;
                     case "settings":
                         using (var dialog = new BotDialog(storage.ReadBot()))
                             if (dialog.ShowDialog(this) == DialogResult.OK)
@@ -315,7 +338,7 @@ namespace ArchiveBrowser
                 if (refresh || !pages.TryGetValue(destination, out page))
                 {
                     Send(new { type = "loading", address = destination });
-                    page = await site.Load(destination, request.Token);
+                    page = await site.Load(destination, request.Token, api);
                     if (!request.IsCancellationRequested)
                     {
                         if (pages.Count >= 32 && !pages.ContainsKey(destination))
@@ -346,7 +369,7 @@ namespace ArchiveBrowser
             {
                 if (!request.IsCancellationRequested && !closing)
                     Send(new { type = "error", message = error is InvalidDataException ? error.Message :
-                        "Источник временно недоступен. Попробуйте обновить." });
+                        "Источник временно недоступен. Попробуйте обновить.", connect = !api.Configured });
             }
             finally
             {
@@ -409,6 +432,7 @@ namespace ArchiveBrowser
                 forward = Tab.Forward.Count > 0,
                 viewed = workspace.Viewed.Count,
                 saved = workspace.Saved.Count,
+                connected = api.Configured,
             });
         }
 
@@ -435,6 +459,7 @@ namespace ArchiveBrowser
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             closing = true;
+            docking?.Dispose();
             shutdown.Cancel();
             site.Dispose();
             botClient.Dispose();

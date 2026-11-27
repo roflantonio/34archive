@@ -1,13 +1,16 @@
-"""Import a single channel exported by Telegram Desktop as JSON."""
+"""Import posts or local attachments exported by Telegram Desktop."""
 
+import hashlib
 import json
 import mimetypes
+import os
+import re
 import time
 from contextlib import closing
 from pathlib import Path, PureWindowsPath
 
 from storage import (
-    IMPORTED_CHANNEL_SUFFIX, contained, export_index, is_export_thumbnail,
+    FILES_EXPORT_SUFFIX, IMPORTED_CHANNEL_SUFFIX, contained, export_index, is_export_thumbnail,
     open_database, safe_name, save_setting,
 )
 
@@ -29,21 +32,64 @@ SKIPPED_BY_DESKTOP = (
     "(File exceeds maximum size. Change data exporting settings to download.)",
     "(File not included. Change data exporting settings to download.)",
 )
+DESKTOP_ESCAPE = re.compile(r"\\\\|\\x([0-9A-Fa-f]{2})")
+EXPORT_THUMB = re.compile(r"(?P<original>.+)_thumb(?: \(\d+\))?\.jpe?g$", re.IGNORECASE)
+EXPORT_DIRS = {
+    "photos": "Изображения",
+    "video_files": "Видео",
+    "animations": "GIF",
+    "round_video_messages": "Видеокружки",
+    "voice_messages": "Голосовые",
+    "audio_files": "Аудио",
+    "stickers": "Стикеры",
+    "contacts": "Документы",
+    "files": None,
+}
+
+
+def read_export_json(source):
+    try:
+        with source.open("rb") as stream:
+            return json.load(stream)
+    except UnicodeDecodeError as error:
+        raise ValueError(
+            "Кодировка result.json повреждена. Скачанные вложения можно забрать через «Только файлы»."
+        ) from error
+    except json.JSONDecodeError as error:
+        if error.msg.startswith(("Invalid \\escape", "Invalid control character")):
+            # Some Telegram Desktop exports use C-style hex escapes inside strings.
+            # Consume escaped backslashes first so literal text such as \\x12 stays literal.
+            normalized = DESKTOP_ESCAPE.sub(
+                lambda part: r"\u00" + part[1] if part[1] else part[0], error.doc
+            )
+            try:
+                return json.loads(normalized, strict=False)
+            except json.JSONDecodeError as repaired:
+                error = repaired
+        location = f"строка {error.lineno}, столбец {error.colno}"
+        if not error.doc.strip():
+            reason = "Файл result.json пуст"
+        elif not error.doc.rstrip().endswith("}"):
+            reason = "Файл result.json неполный или повреждён"
+        else:
+            reason = "Файл result.json содержит ошибку JSON"
+        raise ValueError(
+            f"{reason} ({location}). Скачанные вложения можно забрать через «Только файлы»."
+        ) from error
 
 
 def read_channel(source):
-    try:
-        with source.open(encoding="utf-8-sig") as stream:
-            data = json.load(stream)
-    except (UnicodeError, json.JSONDecodeError) as error:
-        raise ValueError("Выберите result.json из экспорта Telegram Desktop в формате JSON.") from error
+    data = read_export_json(source)
     if (
         not isinstance(data, dict)
         or data.get("type") not in ("public_channel", "private_channel")
         or not positive_id(data.get("id"))
         or not isinstance(data.get("messages"), list)
     ):
-        raise ValueError("В Telegram Desktop откройте нужный канал и экспортируйте его историю в формате JSON.")
+        raise ValueError(
+            "В Telegram Desktop откройте нужный канал и экспортируйте его историю в формате JSON. "
+            "Для существующих вложений можно использовать «Только файлы»."
+        )
     return data
 
 
@@ -191,3 +237,83 @@ def import_channel(source, root, report, check):
             report("Обновление списка публикаций…")
             export_index(folder, db)
     return folder, posts, files, skipped_posts
+
+
+def export_files(source, check):
+    for name, category in EXPORT_DIRS.items():
+        check()
+        directory = source / name
+        if not directory.is_dir() or directory.resolve() != directory:
+            continue
+        for file in sorted(directory.iterdir()):
+            check()
+            if (
+                file.name.startswith(".")
+                or file.suffix.lower() in {".part", ".tmp", ".temp"}
+                or not file.is_file()
+                or file.resolve() != file
+            ):
+                continue
+            thumb = EXPORT_THUMB.fullmatch(file.name)
+            if thumb and (Path(thumb["original"]).suffix or (directory / thumb["original"]).is_file()):
+                continue
+            yield file, category or file_category({}, file)
+
+
+def reserve_file(db, folder, original, category, file):
+    row = db.execute(
+        "SELECT target, complete FROM imported_files WHERE original = ?", (original,)
+    ).fetchone()
+    if row is not None:
+        return row
+
+    basename = safe_name(file.name, ".bin")
+    directory = contained(folder, category)
+    target = contained(directory, basename)
+    relative = target.relative_to(folder).as_posix()
+    if target.exists() or db.execute(
+        "SELECT 1 FROM imported_files WHERE target = ?", (relative,)
+    ).fetchone():
+        digest = hashlib.sha256(original.encode("utf-8")).hexdigest()[:16]
+        target = contained(directory, f"{digest}_{basename}")
+        relative = target.relative_to(folder).as_posix()
+
+    db.execute("INSERT INTO imported_files VALUES (?, ?, 0)", (original, relative))
+    db.commit()
+    return relative, False
+
+
+def import_export_files(source, root, report, check):
+    source = source.resolve()
+    media = list(export_files(source, check))
+    if not media:
+        raise ValueError(
+            "В выбранной папке нет файлов экспорта. Выберите папку с подпапками photos, "
+            "video_files, animations или files."
+        )
+
+    digest = hashlib.sha256(os.path.normcase(str(source)).encode("utf-8")).hexdigest()[:12]
+    folder = contained(root, f"Канал {digest}{FILES_EXPORT_SUFFIX}")
+    folder.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    with closing(open_database(folder)) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS imported_files (
+            original TEXT PRIMARY KEY,
+            target TEXT UNIQUE NOT NULL,
+            complete INTEGER NOT NULL
+        )""")
+        for index, (file, category) in enumerate(media, 1):
+            check()
+            original = file.relative_to(source).as_posix()
+            relative, complete = reserve_file(db, folder, original, category, file)
+            if not complete:
+                target = contained(folder, relative)
+                target.parent.mkdir(exist_ok=True)
+                if not target.is_file():
+                    copy_attachment(file, target, report, check)
+                    copied += 1
+                db.execute("UPDATE imported_files SET complete = 1 WHERE original = ?", (original,))
+                db.commit()
+            if index % 25 == 0 or index == len(media):
+                report(f"Импорт файлов · {index} / {len(media)}", index, len(media))
+    return folder, len(media), copied

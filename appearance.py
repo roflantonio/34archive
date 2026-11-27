@@ -10,7 +10,9 @@ import threading
 import time
 import tkinter as tk
 import wave
-from tkinter import ttk
+from tkinter import font, ttk
+
+from PIL import Image, ImageDraw, ImageTk
 
 try:
     import winsound
@@ -18,22 +20,31 @@ except ImportError:
     winsound = None
 
 
-BG = "#111827"
-SIDEBAR = "#0d1320"
-SURFACE = "#192438"
-CARD = "#202e45"
-OUTLINE = "#2c3b55"
-INK = "#eef3fb"
-MUTED = "#9aabc4"
-ACCENT = "#82c9ff"
-ON_ACCENT = "#10273d"
-FOCUS = "#334f6b"
+BG = "#11121b"
+SIDEBAR = "#0d0e16"
+SURFACE = "#1a1c29"
+CARD = "#242637"
+OUTLINE = "#313448"
+INK = "#f3f3fb"
+MUTED = "#a7abc1"
+ACCENT = "#b6a3ff"
+ON_ACCENT = "#17122b"
+FOCUS = "#383052"
+WARNING = "#ffb7b6"
 FONT = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
+
+
+def rounded_image(window, background, outline=None):
+    canvas = Image.new("RGB", (120, 120), BG)
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((0, 0, 119, 119), radius=28, fill=background, outline=outline, width=3)
+    return ImageTk.PhotoImage(canvas.resize((32, 32), Image.Resampling.LANCZOS), master=window)
 
 
 def apply_theme(window):
     window.configure(background=BG)
-    window.option_add("*Font", (FONT, 10))
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+        font.nametofont(name).configure(family=FONT, size=10)
     window.option_add("*TCombobox*Listbox*Background", SURFACE)
     window.option_add("*TCombobox*Listbox*Foreground", INK)
     window.option_add("*TCombobox*Listbox*selectBackground", FOCUS)
@@ -41,33 +52,61 @@ def apply_theme(window):
     style = ttk.Style(window)
     style.theme_use("clam")
     style.configure(
-        ".", background=BG, foreground=INK, bordercolor=OUTLINE,
+        ".", font=(FONT, 10), background=BG, foreground=INK, bordercolor=OUTLINE,
         lightcolor=BG, darkcolor=BG, troughcolor=SIDEBAR,
     )
+    images = {}
+
+    def surface(name, colors):
+        states = [(state, rounded_image(window, color, border)) for state, color, border in colors]
+        images[name] = [picture for _, picture in states]
+        normal = states[0][1]
+        style.element_create(name, "image", normal, *states[1:], border=11, sticky="nswe")
+
+    surface("App.Quiet.button", [
+        ("", CARD, OUTLINE), ("disabled", SURFACE, None), ("pressed", "#302941", None),
+        ("focus", CARD, ACCENT), ("active", "#303249", None),
+    ])
+    surface("App.Accent.button", [
+        ("", ACCENT, None), ("disabled", "#34314b", None), ("pressed", "#9b87d9", None),
+        ("focus", "#c9baff", "#f2edff"), ("active", "#c6b5ff", None),
+    ])
+    surface("App.Input.field", [
+        ("", "#151722", OUTLINE), ("focus", "#171923", ACCENT),
+    ])
+    surface("App.Panel.border", [("", SURFACE, OUTLINE)])
+    window._rounded_styles = images
+
+    for name, element in (("TButton", "App.Quiet.button"), ("Accent.TButton", "App.Accent.button")):
+        style.layout(name, [(element, {"sticky": "nswe", "children": [
+            ("Button.padding", {"sticky": "nswe", "children": [("Button.label", {"sticky": "nswe"})]})
+        ]})])
+        style.configure(name, padding=(14, 7), anchor="center")
+    style.map("TButton", foreground=[("disabled", "#80849a")])
+    style.configure("Accent.TButton", font=(FONT, 10, "bold"))
+    style.map("Accent.TButton", foreground=[("disabled", "#a6a0ba"), ("!disabled", ON_ACCENT)])
+    style.layout("TEntry", [("App.Input.field", {"sticky": "nswe", "children": [
+        ("Entry.padding", {"sticky": "nswe", "children": [("Entry.textarea", {"sticky": "nswe"})]})
+    ]})])
+    style.layout("Panel.TFrame", [("App.Panel.border", {"sticky": "nswe"})])
+    style.configure("Panel.TFrame", background=SURFACE)
+    style.configure("Panel.TLabel", background=SURFACE)
+    style.configure("PanelTitle.TLabel", background=SURFACE, font=(FONT, 18, "bold"))
     style.configure("Muted.TLabel", foreground=MUTED)
-    style.configure("TButton", padding=(12, 8), background=CARD, focuscolor=ACCENT)
-    style.map(
-        "TButton", background=[("disabled", SURFACE), ("pressed", OUTLINE), ("active", FOCUS)],
-        foreground=[("disabled", MUTED)],
-    )
-    style.configure("Accent.TButton", background=ACCENT, foreground=ON_ACCENT, bordercolor=ACCENT)
-    style.map(
-        "Accent.TButton", foreground=[("disabled", MUTED), ("!disabled", ON_ACCENT)],
-        background=[("disabled", CARD), ("pressed", "#65a9df"), ("active", "#a0d8ff")],
-        bordercolor=[("disabled", OUTLINE), ("!disabled", ACCENT)],
-    )
+    style.configure("Muted.Panel.TLabel", background=SURFACE, foreground=MUTED)
+    style.configure("Attention.Panel.TLabel", background=SURFACE, foreground=WARNING)
     for name in ("TEntry", "TCombobox"):
-        style.configure(name, fieldbackground=SURFACE, padding=7, insertcolor=INK, arrowsize=15)
+        style.configure(name, fieldbackground=SURFACE, padding=(10, 5), insertcolor=INK, arrowsize=14)
         style.map(name, fieldbackground=[("readonly", SURFACE)], foreground=[("readonly", INK)])
     style.configure("TCheckbutton", indicatorbackground=SURFACE, indicatorforeground=ACCENT, padding=4)
     style.map("TCheckbutton", indicatorbackground=[("selected", FOCUS), ("!selected", SURFACE)])
-    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, rowheight=29)
-    style.configure("Treeview.Heading", background=CARD, foreground=INK, padding=(7, 6))
+    style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, rowheight=31, borderwidth=0)
+    style.configure("Treeview.Heading", background=CARD, foreground=INK, padding=(9, 10))
     style.map("Treeview", background=[("selected", FOCUS)], foreground=[("selected", INK)])
     style.map("Treeview.Heading", background=[("active", FOCUS)])
     style.configure("Vertical.TScrollbar", background=CARD, arrowcolor=MUTED)
     style.configure("Horizontal.TScrollbar", background=CARD, arrowcolor=MUTED)
-    style.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=SURFACE)
+    style.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=SURFACE, thickness=7)
 
 
 def blend(start, end, value):
@@ -78,75 +117,103 @@ def blend(start, end, value):
     return "#{:02x}{:02x}{:02x}".format(*channels)
 
 
+def pill(canvas, left, top, right, bottom, radius, **options):
+    points = [
+        left + radius, top, right - radius, top, right, top, right, top + radius,
+        right, bottom - radius, right, bottom, right - radius, bottom, left + radius, bottom,
+        left, bottom, left, bottom - radius, left, top + radius, left, top,
+    ]
+    return canvas.create_polygon(points, smooth=True, splinesteps=18, **options)
+
+
+def nav_icon(canvas, key, color, x=16, y=14):
+    def poly(points):
+        return canvas.create_line(*(offset + value for pair in points for offset, value in zip((x, y), pair)),
+                                  fill=color, width=1.7, capstyle="round", joinstyle="round")
+
+    shapes = {
+        "gallery": [[(1, 2), (7, 2), (7, 8), (1, 8), (1, 2)], [(11, 2), (17, 2), (17, 8), (11, 8), (11, 2)],
+                    [(1, 12), (7, 12), (7, 18), (1, 18), (1, 12)], [(11, 12), (17, 12), (17, 18), (11, 18), (11, 12)]],
+        "browser": [[(1, 4), (17, 4), (17, 17), (1, 17), (1, 4)], [(1, 8), (17, 8)], [(4, 6), (6, 6)]],
+        "import": [[(9, 1), (9, 12)], [(5, 8), (9, 12), (13, 8)], [(2, 10), (2, 17), (16, 17), (16, 10)]],
+        "download": [[(3, 6), (6, 3), (13, 3), (16, 6), (16, 10)], [(12, 8), (16, 12), (18, 8)],
+                     [(15, 15), (12, 17), (6, 17), (3, 13), (3, 9)], [(0, 11), (3, 7), (7, 11)]],
+        "duplicates": [[(1, 6), (13, 6), (13, 18), (1, 18), (1, 6)], [(5, 3), (17, 3), (17, 15)]],
+        "trash": [[(2, 5), (16, 5)], [(4, 6), (5, 17), (13, 17), (14, 6)], [(6, 4), (6, 2), (12, 2), (12, 4)]],
+    }
+    return [poly(points) for points in shapes[key]]
+
+
 class Navigation:
     def __init__(self, parent, activate):
-        self.frame = tk.Frame(parent, bg=SIDEBAR, width=205)
+        self.frame = tk.Frame(parent, bg=SIDEBAR, width=211)
         self.frame.pack_propagate(False)
         self.activate = activate
         self.active = None
         self.items = {}
         self.animations = {}
         self.hovering = set()
+        self.focused = set()
 
-        tk.Label(
-            self.frame, text="34archive", font=(FONT, 21, "bold"), bg=SIDEBAR, fg=INK,
-            anchor="w", padx=16, pady=1,
-        ).pack(fill="x", pady=(23, 0))
-        tk.Label(
-            self.frame, text="Архив Telegram", font=(FONT, 9), bg=SIDEBAR, fg=MUTED,
-            anchor="w", padx=17,
-        ).pack(fill="x", pady=(0, 20))
+        brand = tk.Frame(self.frame, bg=SIDEBAR)
+        brand.pack(fill="x", padx=18, pady=(25, 25))
+        mark = tk.Canvas(brand, width=40, height=40, bg=SIDEBAR, highlightthickness=0, bd=0)
+        mark.pack(side="left", padx=(0, 11))
+        pill(mark, 0, 0, 40, 40, 12, fill=ACCENT)
+        nav_icon(mark, "gallery", ON_ACCENT, 11, 10)
+        tk.Label(brand, text="34archive", font=(FONT, 17, "bold"), bg=SIDEBAR, fg=INK).pack(side="left")
 
-    def add(self, key, title, icon):
-        row = tk.Frame(self.frame, bg=SIDEBAR)
-        row.pack(fill="x", padx=11, pady=3)
-        bar = tk.Frame(row, bg=SIDEBAR, width=3)
-        bar.pack(side="left", fill="y")
-        button = tk.Button(
-            row, text=f"{icon}   {title}", anchor="w", padx=10, pady=9, bg=SIDEBAR, fg=MUTED,
-            highlightthickness=1, highlightbackground=SIDEBAR, highlightcolor=ACCENT,
-            activebackground=CARD, activeforeground=INK, bd=0, cursor="hand2",
-            command=lambda: self.activate(key),
-        )
-        button.pack(side="left", fill="x", expand=True)
-        button.bind("<Enter>", lambda _: self.hover(key, True))
-        button.bind("<Leave>", lambda _: self.hover(key, False))
-        button.bind("<Return>", lambda _: button.invoke())
-        self.items[key] = (button, bar)
+    def add(self, key, title):
+        canvas = tk.Canvas(self.frame, height=45, bg=SIDEBAR, highlightthickness=0, bd=0, takefocus=True)
+        canvas.pack(fill="x", padx=12, pady=3)
+        canvas.configure(cursor="hand2")
+        shape = pill(canvas, 0, 0, 187, 45, 11, fill=SIDEBAR)
+        icon = nav_icon(canvas, key, MUTED)
+        label = canvas.create_text(46, 23, text=title, fill=MUTED, anchor="w", font=(FONT, 11))
+        canvas.bind("<Button-1>", lambda _: self.activate(key))
+        canvas.bind("<Return>", lambda _: self.activate(key))
+        canvas.bind("<space>", lambda _: self.activate(key))
+        canvas.bind("<Enter>", lambda _: self.point(key, self.hovering, True))
+        canvas.bind("<Leave>", lambda _: self.point(key, self.hovering, False))
+        canvas.bind("<FocusIn>", lambda _: self.point(key, self.focused, True))
+        canvas.bind("<FocusOut>", lambda _: self.point(key, self.focused, False))
+        self.items[key] = (canvas, shape, icon, label)
 
     def select(self, key):
         old = self.active
         self.active = key
-        if old in self.items and old != key:
+        if old is not None and old != key:
             self.animate(old)
         self.animate(key)
 
-    def hover(self, key, inside):
+    def point(self, key, state, inside):
         if inside:
-            self.hovering.add(key)
+            state.add(key)
         else:
-            self.hovering.discard(key)
+            state.discard(key)
         self.animate(key)
 
     def animate(self, key):
-        button, bar = self.items[key]
+        canvas, shape, icon, label = self.items[key]
         pending = self.animations.pop(key, None)
         if pending is not None:
-            button.after_cancel(pending)
+            canvas.after_cancel(pending)
         selected = key == self.active
-        target = CARD if selected else SURFACE if key in self.hovering else SIDEBAR
-        initial = button.cget("bg")
-        button.configure(fg=INK if selected or key in self.hovering else MUTED)
-        bar.configure(bg=ACCENT if selected else SIDEBAR)
+        target = FOCUS if selected else SURFACE if key in self.hovering else SIDEBAR
+        initial = canvas.itemcget(shape, "fill")
+        canvas.itemconfigure(shape, outline=ACCENT if key in self.focused else target, width=1)
+        for item in icon:
+            canvas.itemconfigure(item, fill=ACCENT if selected else MUTED)
+        canvas.itemconfigure(label, fill=INK if selected or key in self.hovering else MUTED)
         if initial == target:
             return
 
         def frame(step):
             position = 1 - (1 - step / 7) ** 3
             color = blend(initial, target, position)
-            button.configure(bg=color, highlightbackground=color)
+            canvas.itemconfigure(shape, fill=color, outline=ACCENT if key in self.focused else color)
             if step < 7:
-                self.animations[key] = button.after(16, frame, step + 1)
+                self.animations[key] = canvas.after(15, frame, step + 1)
             else:
                 self.animations.pop(key, None)
 

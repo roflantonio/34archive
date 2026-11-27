@@ -48,15 +48,22 @@ namespace ArchiveBrowser
                     group.Name = "Группа";
                 if (group.Tabs == null)
                     group.Tabs = new List<TabData>();
-                group.Tabs = group.Tabs.Where(tab => tab != null && BrowserPolicy.CanLoad(tab.Address)).ToList();
                 foreach (TabData tab in group.Tabs)
                 {
-                    tab.Back = (tab.Back ?? new List<string>()).Where(url => BrowserPolicy.CanLoad(url)).ToList();
-                    tab.Forward = (tab.Forward ?? new List<string>()).Where(url => BrowserPolicy.CanLoad(url)).ToList();
+                    if (tab == null)
+                        continue;
+                    tab.Address = Rule34Client.NormalizePage(tab.Address);
+                    tab.Feed = Rule34Client.NormalizePage(tab.Feed) ?? "";
+                    tab.Back = CleanHistory(tab.Back);
+                    tab.Forward = CleanHistory(tab.Forward);
                 }
+                group.Tabs = group.Tabs.Where(tab => tab?.Address != null).ToList();
                 group.ActiveTab = Math.Max(0, Math.Min(group.Tabs.Count - 1, group.ActiveTab));
             }
         }
+
+        private static List<string> CleanHistory(List<string> history) =>
+            (history ?? new List<string>()).Select(Rule34Client.NormalizePage).Where(url => url != null).ToList();
     }
 
     public sealed class BotSettings
@@ -69,12 +76,21 @@ namespace ArchiveBrowser
             Regex.IsMatch(Chat ?? "", @"\A(?:-?[0-9]+|@[A-Za-z0-9_]{3,})\z");
     }
 
+    public sealed class Rule34Settings
+    {
+        public string ApiKey { get; set; } = "";
+        public string UserId { get; set; } = "";
+
+        public bool Configured =>
+            Regex.IsMatch(ApiKey ?? "", @"\A[A-Za-z0-9_-]{16,256}\z") &&
+            Regex.IsMatch(UserId ?? "", @"\A[0-9]{1,18}\z");
+    }
+
     internal sealed class BrowserStorage
     {
         private readonly string directory;
         public static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
         private string TabsPath => Path.Combine(directory, "tabs.json");
-        private string SecretsPath => Path.Combine(directory, "telegram.bin");
         public string Profile => Path.Combine(directory, "webview");
 
         public BrowserStorage(string directory)
@@ -105,32 +121,60 @@ namespace ArchiveBrowser
             Atomic(TabsPath, Encoding.UTF8.GetBytes(Json.Serialize(state)));
         }
 
-        public BotSettings ReadBot()
+        public BotSettings ReadBot() => ReadProtected<BotSettings>("telegram.bin");
+
+        public void SaveBot(BotSettings bot) => SaveProtected("telegram.bin", bot.Configured ? bot : null);
+
+        public Rule34Settings ReadRule34() => ReadProtected<Rule34Settings>("rule34.bin");
+
+        public void SaveRule34(Rule34Settings api) => SaveProtected("rule34.bin", api.Configured ? api : null);
+
+        public Rule34Settings PrepareRule34(string seedFile)
         {
+            Rule34Settings settings = ReadRule34();
+            if (!File.Exists(seedFile))
+                return settings;
+            if (!settings.Configured)
+            {
+                Rule34Settings seed = Json.Deserialize<Rule34Settings>(File.ReadAllText(seedFile));
+                if (seed?.Configured != true)
+                    return settings;
+                SaveRule34(seed);
+                settings = seed;
+            }
+            File.Delete(seedFile);
+            return settings;
+        }
+
+        private T ReadProtected<T>(string name) where T : class, new()
+        {
+            string path = Path.Combine(directory, name);
             try
             {
-                if (!File.Exists(SecretsPath))
-                    return new BotSettings();
-                byte[] clear = ProtectedData.Unprotect(File.ReadAllBytes(SecretsPath), null, DataProtectionScope.CurrentUser);
-                return Json.Deserialize<BotSettings>(Encoding.UTF8.GetString(clear)) ?? new BotSettings();
+                if (!File.Exists(path))
+                    return new T();
+                byte[] clear = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
+                try { return Json.Deserialize<T>(Encoding.UTF8.GetString(clear)) ?? new T(); }
+                finally { Array.Clear(clear, 0, clear.Length); }
             }
             catch (Exception error) when (error is IOException || error is CryptographicException ||
                                           error is ArgumentException || error is InvalidOperationException)
             {
-                return new BotSettings();
+                return new T();
             }
         }
 
-        public void SaveBot(BotSettings bot)
+        private void SaveProtected(string name, object settings)
         {
-            if (!bot.Configured)
+            string path = Path.Combine(directory, name);
+            if (settings == null)
             {
-                File.Delete(SecretsPath);
+                File.Delete(path);
                 return;
             }
-            byte[] clear = Encoding.UTF8.GetBytes(Json.Serialize(bot));
-            Atomic(SecretsPath, ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser));
-            Array.Clear(clear, 0, clear.Length);
+            byte[] clear = Encoding.UTF8.GetBytes(Json.Serialize(settings));
+            try { Atomic(path, ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser)); }
+            finally { Array.Clear(clear, 0, clear.Length); }
         }
 
         public static void Atomic(string path, byte[] content)
