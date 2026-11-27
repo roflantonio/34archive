@@ -25,8 +25,14 @@ namespace ArchiveBrowser
         internal static readonly Color Accent = Color.FromArgb(37, 79, 45);
         internal static readonly Color OnAccent = Color.FromArgb(244, 250, 241);
 
-        private const string AdsCss = "[id^=ad_],[class~='ad'],[class~='advertisement']," +
-            "[class*='ad-banner'],[id*='popunder'],iframe[src*='ads.']{display:none!important}";
+        private const string VerificationSelectors = ".cf-turnstile, iframe[src^='https://" +
+            BrowserPolicy.VerificationHost + "/' i]";
+        private const string AdsCss = ":is([id^='ad_'], .ad, .advertisement, [class*='ad-banner'], [id*='popunder']," +
+            " iframe[src^='https://ads.' i], iframe[src^='//ads.' i])" +
+            ":not(" + VerificationSelectors + ", :has(" + VerificationSelectors + ")){display:none!important}";
+        private const string VerificationPageScript = @"(() =>
+            Boolean(document.querySelector('form#challenge-form, #challenge-stage, #cf-challenge-running')) ||
+            /Please enter the CAPTCHA to continue/i.test(document.body?.textContent?.slice(0, 2048) ?? ''))()";
         private const string FeedCss = @"
             #post-list > :has(> .postListSidebarRight) { display: none !important; }
             #post-list > .content { flex: 1 1 0; min-width: 0; }
@@ -366,16 +372,21 @@ namespace ArchiveBrowser
                     if (smoke)
                     {
                         string content = Tests.Resource(e.Request.Uri, out string mime);
+                        bool verificationPage = e.Request.Uri == Tests.FixtureVerificationPage;
                         e.Response = content == null
                             ? environment.CreateWebResourceResponse(null, 404, "Fixture not found", "")
                             : environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(content)),
-                                                                   200, "OK", "Content-Type: " + mime + "; charset=utf-8\r\n" +
+                                                                   verificationPage ? 403 : 200, verificationPage ? "Forbidden" : "OK",
+                                                                   "Content-Type: " + mime + "; charset=utf-8\r\n" +
                                                                    "Access-Control-Allow-Origin: https://rule34.xxx");
                     }
                 };
                 string css = BrowserStorage.Json.Serialize(AdsCss + FeedCss);
                 await Core.AddScriptToExecuteOnDocumentCreatedAsync(
-                    "document.addEventListener('DOMContentLoaded',()=>{const style=document.createElement('style');" +
+                    "if (location.hostname !== '" + BrowserPolicy.VerificationHost +
+                    "' && !location.pathname.startsWith('" + BrowserPolicy.ChallengePath + "')) " +
+                    "document.addEventListener('DOMContentLoaded',()=>{" +
+                    "const style=document.createElement('style');" +
                     "style.textContent=" + css + ";document.head?.append(style);});");
                 await Core.AddScriptToExecuteOnDocumentCreatedAsync(VideoRepeatScript);
                 await Core.AddScriptToExecuteOnDocumentCreatedAsync(MiddleClickScript);
@@ -426,7 +437,7 @@ namespace ArchiveBrowser
         {
             if (closing || e.NavigationId != navigationId || !ReferenceEquals(navigating, Tab))
                 return;
-            if (!e.IsSuccess)
+            if (!e.IsSuccess && e.HttpStatusCode < 400)
             {
                 if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
                     Status("Страницу не удалось открыть. " + e.WebErrorStatus);
@@ -437,6 +448,21 @@ namespace ArchiveBrowser
                 string url = BrowserPolicy.ParseAddress(Core.Source);
                 if (url == null)
                     return;
+                bool verification = await Core.ExecuteScriptAsync(VerificationPageScript) == "true";
+                if (e.NavigationId != navigationId || !ReferenceEquals(navigating, Tab))
+                    return;
+                if (verification)
+                {
+                    Status("Пройдите проверку Cloudflare. Если окно не появилось, нажмите ↻.");
+                    if (smoke)
+                        await TestBrowserPage(url);
+                    return;
+                }
+                if (!e.IsSuccess)
+                {
+                    Status("Страницу не удалось открыть. " + e.WebErrorStatus);
+                    return;
+                }
                 Tab.Address = url;
                 Tab.Title = Core.DocumentTitle ?? "";
                 if (Tab.Title.Length > 120)
@@ -482,6 +508,16 @@ namespace ArchiveBrowser
 
         private async Task TestBrowserPage(string url)
         {
+            if (smokeStep == 5 && url == Tests.FixtureVerificationPage)
+            {
+                string widget = await WaitForScript("document.querySelector('.cf-turnstile iframe')" +
+                    "?.getBoundingClientRect().height > 0", "true");
+                if (widget != "true" || !status.Text.Contains("Cloudflare"))
+                    throw new InvalidOperationException("The 403 verification page did not display its widget and retry hint.");
+                smokeReachedSite = true;
+                Core.Navigate("https://outside.example/");
+                return;
+            }
             if (smokeStep == 1 && url == Tests.FixturePost)
             {
                 if (await Core.ExecuteScriptAsync(Tests.CheckFit) != "true")
@@ -519,8 +555,8 @@ namespace ArchiveBrowser
                     " && document.querySelector('#fixture-post .archive-mark')?.textContent === 'Сохранено'", "true");
                 if (restored != "true")
                     throw new InvalidOperationException("Saving media did not restore the original feed position and mark the post.");
-                smokeReachedSite = true;
-                Core.Navigate("https://outside.example/");
+                smokeStep = 5;
+                Navigate(Tests.FixtureVerificationPage);
                 return;
             }
 

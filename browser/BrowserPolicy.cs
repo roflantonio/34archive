@@ -7,6 +7,8 @@ namespace ArchiveBrowser
     internal static class BrowserPolicy
     {
         public const string Home = "https://rule34.xxx/index.php?page=post&s=list";
+        public const string VerificationHost = "challenges.cloudflare.com";
+        public const string ChallengePath = "/cdn-cgi/challenge-platform/";
         private static readonly Regex Ads = new Regex(
             @"(?:^|/)(?:ad|ads|adserver|advert|advertising|popunder|popunders|trackers?)(?:/|[._-]|$)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -37,6 +39,12 @@ namespace ArchiveBrowser
                 !Ads.IsMatch(Uri.UnescapeDataString(uri.AbsolutePath));
         }
 
+        private static bool IsVerificationResource(Uri uri) =>
+            uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+            uri.IdnHost.Equals(VerificationHost, StringComparison.OrdinalIgnoreCase) &&
+            (uri.AbsolutePath.StartsWith("/turnstile/", StringComparison.Ordinal) ||
+             uri.AbsolutePath.StartsWith(ChallengePath, StringComparison.Ordinal));
+
         public static bool CanNavigate(string address) =>
             Uri.TryCreate(address, UriKind.Absolute, out Uri uri) && AllowHttps(uri) && InDomain(uri.IdnHost, "rule34.xxx");
 
@@ -48,12 +56,17 @@ namespace ArchiveBrowser
                 return true;
             if (uri.Scheme == "blob")
                 return Uri.TryCreate(address.Substring(5), UriKind.Absolute, out Uri origin) && AllowHttps(origin);
-            return AllowHttps(uri);
+            return IsVerificationResource(uri) || AllowHttps(uri);
         }
 
-        public static bool CanOpenFrame(string address, bool userInitiated) =>
-            userInitiated ? CanNavigate(address) :
-            address == "about:blank" || address == "about:srcdoc" || CanRequest(address);
+        public static bool CanOpenFrame(string address, bool userInitiated)
+        {
+            if (address == "about:blank" || address == "about:srcdoc")
+                return true;
+            if (Uri.TryCreate(address, UriKind.Absolute, out Uri uri) && IsVerificationResource(uri))
+                return true;
+            return userInitiated ? CanNavigate(address) : CanRequest(address);
+        }
 
         public static string ParseAddress(string value)
         {

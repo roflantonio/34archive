@@ -119,6 +119,11 @@ namespace ArchiveBrowser
         private const string ExternalApi = "https://cdn.example/api/data";
         private const string ExternalFrame = "https://widget.example/embed";
         private const string AdScript = "https://ads.example/creative.js";
+        private const string VerificationOrigin = "https://challenges.cloudflare.com";
+        private const string VerificationScript = VerificationOrigin + "/turnstile/v0/api.js";
+        private const string VerificationFrame = VerificationOrigin +
+            "/cdn-cgi/challenge-platform/h/b/turnstile/if/fixture?context=ads.example";
+        internal const string FixtureVerificationPage = "https://rule34.xxx/verification-fixture";
         internal const string FixturePost = "https://rule34.xxx/index.php?page=post&s=view&id=54";
         private const string FixtureImage = "https://rule34.xxx/test-image.jpg";
         internal const int FixtureScroll = 1077;
@@ -131,22 +136,31 @@ namespace ArchiveBrowser
             string.Concat(Enumerable.Repeat("<span class='thumb'>Preview</span>", 11)) +
             "</div></div><span><div class='postListSidebarRight'></div></span></div>" +
             "<video id='fixture-video'></video>" +
+            "<div class='ad'><div class='cf-turnstile'></div></div><div class='ad' id='fixture-ad'>Ad</div>" +
             "<script>Object.defineProperty(window,'sessionStorage',{get(){throw new Error('Storage disabled');}});" +
             "addEventListener('load',()=>{setTimeout(()=>document.body.style.minHeight='3200px',350);});" +
-            "addEventListener('message',e=>{if(e.origin==='https://widget.example')window.fixtureFrame=e.data;});" +
+            "addEventListener('message',e=>{" +
+                "if(e.origin==='https://widget.example')window.fixtureFrame=e.data;" +
+                "if(e.origin==='" + VerificationOrigin + "')window.fixtureVerification=e.data;" +
+            "});" +
             "fetch('" + ExternalApi + "').then(r=>r.json()).then(r=>window.fixtureApi=r.result).catch(()=>{});</script>" +
             "<script src='" + ExternalScript + "'></script><script src='" + AdScript + "'></script>" +
+            "<script src='" + VerificationScript + "'></script>" +
             "<iframe src='" + ExternalFrame + "'></iframe></body></html>";
         internal const string ReadResult = "[document.getElementById('embedded-source')?.textContent," +
-            "window.fixtureExternal,window.fixtureApi,window.fixtureFrame,window.fixtureAd?'ad':'blocked'].join('|')";
-        internal const string ExpectedResult = "\"Rule34 fixture|script|api|frame|blocked\"";
+            "window.fixtureExternal,window.fixtureApi,window.fixtureFrame,window.fixtureAd?'ad':'blocked'," +
+            "window.fixtureVerification].join('|')";
+        internal const string ExpectedResult = "\"Rule34 fixture|script|api|frame|blocked|visible\"";
         internal const string CheckFeed = @"(() => {
             const grid = document.querySelector('.image-list');
             const styles = getComputedStyle(grid);
             const sidebar = document.querySelector('.postListSidebarRight').parentElement;
             const expected = Math.floor((grid.clientWidth + 10) / 172);
+            const verification = document.querySelector('.cf-turnstile iframe');
             return getComputedStyle(sidebar).display === 'none' && styles.display === 'grid' &&
                 expected > 1 && styles.gridTemplateColumns.split(' ').length === expected &&
+                verification?.getBoundingClientRect().height > 0 &&
+                getComputedStyle(document.getElementById('fixture-ad')).display === 'none' &&
                 document.getElementById('fixture-video').loop;
         })()";
         internal const string CheckFit = @"(() => {
@@ -186,6 +200,20 @@ namespace ArchiveBrowser
                 case AdScript:
                     mime = "text/javascript";
                     return "window.fixtureAd=true;";
+                case VerificationScript:
+                    mime = "text/javascript";
+                    return "const widget=document.createElement('iframe');widget.src='" + VerificationFrame + "';" +
+                        "document.querySelector('.cf-turnstile').append(widget);";
+                case VerificationFrame:
+                    mime = "text/html";
+                    return "<!doctype html><button id='ad_control'>Verification fixture</button><script>" +
+                        "addEventListener('load',()=>{const control=document.getElementById('ad_control');" +
+                        "parent.postMessage(getComputedStyle(control).display==='none'?'hidden':'visible','https://rule34.xxx');});" +
+                        "</script>";
+                case FixtureVerificationPage:
+                    mime = "text/html";
+                    return "<!doctype html><p>Please enter the CAPTCHA to continue to rule34.xxx.</p>" +
+                        "<div class='cf-turnstile'></div><script src='" + VerificationScript + "'></script>";
                 default:
                     mime = null;
                     return null;
@@ -210,6 +238,16 @@ namespace ArchiveBrowser
             Assert(!BrowserPolicy.CanNavigate(ExternalFrame), "third-party URL excluded from top-level navigation");
             Assert(BrowserPolicy.CanOpenFrame(ExternalFrame, false), "automatic third-party embed");
             Assert(!BrowserPolicy.CanOpenFrame(ExternalFrame, true), "user navigation outside Rule34 in an embed");
+            Assert(BrowserPolicy.CanRequest(VerificationScript), "Cloudflare verification script allowed");
+            Assert(BrowserPolicy.CanOpenFrame(VerificationFrame, false) && BrowserPolicy.CanOpenFrame(VerificationFrame, true),
+                   "Cloudflare verification frame and its user navigation allowed");
+            Assert(!BrowserPolicy.CanNavigate(VerificationFrame), "verification remains inside the site frame");
+            Assert(!BrowserPolicy.CanOpenFrame(VerificationOrigin + "/unrelated", true),
+                   "verification rule does not allow other Cloudflare paths");
+            Assert(!BrowserPolicy.CanOpenFrame(VerificationFrame.Replace(".com/", ".com.example/"), true),
+                   "verification origin lookalike denied");
+            Assert(!BrowserPolicy.CanOpenFrame(VerificationFrame.Replace("https:", "http:"), true),
+                   "insecure verification origin denied");
             Assert(!BrowserPolicy.CanRequest(AdScript), "advertising hostname denied");
             Assert(!BrowserPolicy.CanRequest("https://cdn.example/ads/popup.js"), "advertising resource path denied");
             Assert(!BrowserPolicy.CanRequest("https://cdn.exosrv.com/resource.js"), "ad network host denied");
