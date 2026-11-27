@@ -698,7 +698,10 @@ class App:
         self.button(controls, "Обновить", self.load_trash).pack(side="left")
         self.button(controls, "Восстановить выбранное", self.restore, accent=True).pack(side="left", padx=6)
         self.button(controls, "Удалить навсегда…", self.purge).pack(side="right")
-        ttk.Label(page, textvariable=self.trash_summary, style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+        summary = ttk.Frame(page)
+        summary.pack(fill="x", pady=(0, 8))
+        ttk.Label(summary, textvariable=self.trash_summary, style="Muted.TLabel").pack(side="left")
+        self.button(summary, "Очистить корзину…", self.empty_trash).pack(side="right")
         self.trash_tree = ttk.Treeview(page, columns=("path",), show="headings", selectmode="extended")
         self.trash_tree.heading("path", text="Исходный путь файла")
         scrollbar = ttk.Scrollbar(page, orient="vertical", command=self.trash_tree.yview)
@@ -1062,15 +1065,17 @@ class App:
         def run():
             with archive_lock(root):
                 groups, errors_found = duplicates.scan(root, self.report, self.check)
-                groups, moved, failures = duplicates.remove_exact(root, groups, self.report, self.check)
-                return root, groups, errors_found + failures, len(moved)
+                groups, moved, failures = duplicates.move_duplicates_to_trash(root, groups, self.report, self.check)
+                entries = trash_entries(root) if moved else None
+                return (root, groups, errors_found + failures, len(moved)), entries
 
         def done(result):
-            self.scanned(result)
-            if self.duplicates_moved:
+            scan, entries = result
+            self.scanned(scan)
+            if entries is not None:
                 self.gallery_dirty = True
-                self.display_trash((root, trash_entries(root)))
-                if self.active_page == "comics":
+                self.display_trash((root, entries))
+                if self.active_page == "comics" and self.comics.root == root:
                     self.comics.refresh()
             if automatic and self.groups:
                 self.show_page("duplicates")
@@ -1097,7 +1102,7 @@ class App:
         else:
             self.show_preview(0, None)
             self.show_preview(1, None)
-        self.status.set(f"Точных копий в корзине · {self.duplicates_moved}" if self.duplicates_moved else "Поиск завершён")
+        self.status.set(f"Перемещено в корзину · {self.duplicates_moved}" if self.duplicates_moved else "Поиск завершён")
         self.update_summary()
         if errors_found:
             self.log_event(f"При поиске пропущено файлов · {len(errors_found)}")
@@ -1108,7 +1113,7 @@ class App:
         exact = sum(group.exact for group in self.groups)
         self.summary.set(
             f"Автоматически в корзине · {self.duplicates_moved}    Осталось точных групп · {exact}    "
-            f"Похожие группы · {len(self.groups) - exact}    "
+            f"Осталось похожих групп · {len(self.groups) - exact}    "
             f"Отмечено файлов · {len(self.marked)}"
         )
 
@@ -1247,24 +1252,32 @@ class App:
     def purge(self):
         self.change_trash(permanent=True)
 
-    def change_trash(self, permanent):
-        selected = [self.trash_rows[row] for row in self.trash_tree.selection()]
-        if not selected:
+    def empty_trash(self):
+        self.change_trash(permanent=True, all_items=True)
+
+    def change_trash(self, permanent, *, all_items=False):
+        if self.busy:
             return
+        selected = None if all_items else [self.trash_rows[row] for row in self.trash_tree.selection()]
+        if not all_items and not selected:
+            return
+
         try:
             root = self.root()
-            if root != self.trash_root:
+            if not all_items and root != self.trash_root:
                 raise ValueError("Папка архива изменилась. Обновите список корзины.")
         except (OSError, ValueError) as error:
             messagebox.showerror("Корзина", explain(error), parent=self.window)
             return
 
-        if permanent and not messagebox.askyesno(
-            "Удалить навсегда",
-            f"Удалить {len(selected)} выбранных файлов из локальной корзины? Восстановить их через приложение будет невозможно.",
-            parent=self.window,
-        ):
-            return
+        if permanent:
+            title = "Очистить корзину" if all_items else "Удалить навсегда"
+            prompt = (
+                f"Удалить с диска все файлы из корзины этого архива?\n{root}"
+                if all_items else f"Удалить с диска {len(selected)} выбранных файлов из корзины?"
+            )
+            if not messagebox.askyesno(title, prompt, parent=self.window, default="no"):
+                return
 
         def run():
             with archive_lock(root):
@@ -1278,9 +1291,10 @@ class App:
 
         def done(result):
             remaining, changed, failures = result
-            self.gallery_dirty = True
-            if not permanent and changed and self.active_page == "comics" and self.comics.root == root:
-                self.comics.refresh()
+            if not permanent and changed:
+                self.gallery_dirty = True
+                if self.active_page == "comics" and self.comics.root == root:
+                    self.comics.refresh()
             self.display_trash(remaining)
             verb = "Удалено" if permanent else "Восстановлено"
             self.status.set(f"{verb} файлов · {len(changed)}")

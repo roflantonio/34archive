@@ -278,9 +278,12 @@ def restore_files(root, entries):
     return restored, errors
 
 
-def purge_files(root, entries):
+def purge_files(root, entries=None):
     removed, errors = [], []
-    available = set(trash_entries(root))
+    current = trash_entries(root)
+    available = set(current)
+    if entries is None:
+        entries = current
     for entry, relative in entries:
         if (entry, relative) not in available:
             errors.append(f"{relative} · файл уже покинул корзину.")

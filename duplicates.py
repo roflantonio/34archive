@@ -70,19 +70,20 @@ def fingerprint(path):
                 point = y * 9 + x
                 bits = (bits << 1) | (gray[point] > gray[point + 1])
                 bits = (bits << 1) | (gray[point] > gray[point + 9])
-        return bits, color, canvas.width / canvas.height
+        return bits, color, canvas.width / canvas.height, canvas.width * canvas.height
 
 
 def near_groups(images, check):
     # At distance <= 6, two 128-bit hashes must share at least one of these seven bands.
+    images = sorted(images, key=lambda item: (-item[1][3], -item[0].size, str(item[0].path).casefold()))
     buckets = defaultdict(list)
     groups = {}
-    for image_index, (file, (bits, color, ratio)) in enumerate(images):
+    for image_index, (file, (bits, color, ratio, _)) in enumerate(images):
         check()
         bands = [(shift, (bits >> shift) & 0x7FFFF) for shift in range(0, 128, 19)]
         candidates = {index for band in bands for index in buckets[band]}
         for index in sorted(candidates):
-            original, (old_bits, old_color, old_ratio) = images[index]
+            original, (old_bits, old_color, old_ratio, _) = images[index]
             if (
                 abs(ratio - old_ratio) <= min(ratio, old_ratio) * 0.025
                 and (bits ^ old_bits).bit_count() <= DISTANCE
@@ -91,30 +92,39 @@ def near_groups(images, check):
                 groups.setdefault(index, [original]).append(file)
                 break
         else:
-            # Only anchors enter the buckets.
+            # Only anchors enter the buckets, so every candidate matches the best file directly.
             for band in bands:
                 buckets[band].append(image_index)
     return [Group(False, tuple(files)) for files in groups.values()]
 
 
-def remove_exact(root, groups, report, check):
+def move_duplicates_to_trash(root, groups, report, check):
     from comics import relink
+
+    exact = {group.files[0].path: group.files for group in groups if group.exact}
+    similar = [group for group in groups if not group.exact]
+    clustered = {file.path for group in similar for file in group.files}
+    plan = [
+        Group(False, tuple(copy for file in group.files for copy in exact.get(file.path, (file,))))
+        for group in similar
+    ]
+    plan.extend(Group(True, files) for path, files in exact.items() if path not in clustered)
 
     remaining = []
     moved = []
     failures = []
-    exact = [group for group in groups if group.exact]
-    report(f"Точные копии · {sum(len(group.files) - 1 for group in exact)}")
+    report(f"В корзину · {sum(len(group.files) - 1 for group in plan)} файлов")
     replacements = {}
     candidates = []
-    for group in exact:
+    for group in plan:
         check()
         if any(not file.unchanged() for file in group.files):
             remaining.append(group)
             failures.append(f"{group.files[0].path.name} · файлы изменились, запустите поиск снова")
             continue
-        keep = group.files[0].path.relative_to(root).as_posix()
-        for file in group.files[1:]:
+        keeper = group.files[0]
+        keep = keeper.path.relative_to(root).as_posix()
+        for file in exact.get(keeper.path, ())[1:]:
             replacements[file.path.relative_to(root).as_posix()] = keep
         candidates.append(group)
 
@@ -134,9 +144,9 @@ def remove_exact(root, groups, report, check):
         removed = set(paths)
         left = tuple(file for file in group.files if file.path.relative_to(root) not in removed)
         if len(left) > 1:
-            remaining.append(Group(True, left))
+            remaining.append(Group(group.exact, left))
     failures.extend(refresh_indexes(root / path.parts[0] for path in moved))
-    return remaining + [group for group in groups if not group.exact], moved, failures
+    return remaining, moved, failures
 
 
 def scan(root, report, check):

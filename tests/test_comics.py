@@ -38,7 +38,7 @@ class ComicTests(unittest.TestCase):
                 self.assertEqual(len(list((root / comics.PAGES_FOLDER).iterdir())), 2)
                 self.assertEqual(comics.load(root)[0].pages, before)
 
-    def test_automatic_duplicates_keep_similar_images_and_relink_comic(self):
+    def test_automatic_duplicates_keep_exact_comic_references_and_allow_restoring_similar_pages(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             images = root / "Канал Тест" / "Изображения"
@@ -46,7 +46,7 @@ class ComicTests(unittest.TestCase):
             keeper = images / "a.png"
             copied = images / "b.png"
             similar = images / "c.png"
-            Image.new("RGB", (48, 48), (10, 9, 30)).save(keeper)
+            Image.new("RGB", (64, 64), (10, 9, 30)).save(keeper)
             copied.write_bytes(keeper.read_bytes())
             Image.new("RGB", (48, 48), (10, 9, 33)).save(similar)
             with archive_lock(root):
@@ -57,17 +57,20 @@ class ComicTests(unittest.TestCase):
                 books = []
                 book = comics.create(books, "История")
                 comics.add_pages(root, books, book, (root / copy, similar, root / copy), ignore, ignore)
-                remaining, moved, errors = duplicates.remove_exact(root, groups, ignore, ignore)
+                remaining, moved, errors = duplicates.move_duplicates_to_trash(root, groups, ignore, ignore)
                 self.assertEqual(errors, [])
-                self.assertEqual(moved, [copy])
-                self.assertTrue(all(not group.exact for group in remaining))
-                self.assertIn(similar, [file.path for group in remaining for file in group.files])
+                self.assertEqual(set(moved), {copy, similar.relative_to(root)})
+                self.assertFalse(remaining)
                 self.assertEqual(comics.load(root)[0].pages, [
                     keep.as_posix(), similar.relative_to(root).as_posix(), keep.as_posix()
                 ])
                 self.assertTrue((root / keep).is_file())
                 self.assertFalse((root / copy).exists())
-                self.assertEqual(restore_files(root, trash_entries(root)), ([copy], []))
+                self.assertFalse(similar.exists())
+                restored, errors = restore_files(root, trash_entries(root))
+                self.assertFalse(errors)
+                self.assertEqual(set(restored), set(moved))
+                self.assertTrue(similar.is_file())
 
     def test_media_types_hide_non_media_and_sidecars(self):
         with TemporaryDirectory() as tmp:

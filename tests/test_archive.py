@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import shutil
 import unittest
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, PngImagePlugin
 from telethon import types
 
 import duplicates
@@ -128,6 +128,40 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DuplicateTests(unittest.TestCase):
+    def test_automatic_cleanup_prefers_resolution_then_file_size(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            photos = root / "Канал Тест" / "Изображения"
+            photos.mkdir(parents=True)
+            small = photos / "a-small.bmp"
+            small_copy = photos / "a-copy.bmp"
+            large = photos / "b-large.png"
+            keeper = photos / "c-large-with-metadata.png"
+            different = photos / "d-unrelated.png"
+            image = Image.new("RGB", (96, 96), "navy")
+            image.resize((48, 48)).save(small)
+            shutil.copy2(small, small_copy)
+            image.save(large)
+            metadata = PngImagePlugin.PngInfo()
+            metadata.add_text("Description", "Large matching image with more file bytes")
+            image.save(keeper, pnginfo=metadata)
+            Image.new("RGB", (96, 96), "lime").save(different)
+            self.assertGreater(small.stat().st_size, keeper.stat().st_size)
+            self.assertGreater(keeper.stat().st_size, large.stat().st_size)
+
+            groups, errors = duplicates.scan(root, do_nothing, do_nothing)
+            self.assertFalse(errors)
+            self.assertEqual(next(group for group in groups if not group.exact).files[0].path, keeper)
+            remaining, moved, errors = duplicates.move_duplicates_to_trash(root, groups, do_nothing, do_nothing)
+            self.assertFalse(remaining or errors)
+            self.assertEqual(set(moved), {file.relative_to(root) for file in (small, small_copy, large)})
+            self.assertEqual(set(photos.iterdir()), {keeper, different})
+
+            removed, errors = purge_files(root)
+            self.assertEqual(set(removed), set(moved))
+            self.assertFalse(errors or trash_entries(root))
+            self.assertEqual(set(photos.iterdir()), {keeper, different})
+
     def test_exact_near_and_trash(self):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
