@@ -242,12 +242,12 @@ namespace ArchiveBrowser
                 using (var input = new PausedMedia())
                 using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6)))
                 {
-                    var media = new RecordedMedia(input);
-                    using var client = new Rule34Client(media);
+                    var pausedMedia = new RecordedMedia(input);
+                    using var client = new Rule34Client(pausedMedia);
                     var disk = new TransferProgress();
                     var telegram = new TransferProgress();
-                    string archive = Path.Combine(directory, "parallel");
-                    var collection = new Collection(archive, client, uploader);
+                    string parallelArchive = Path.Combine(directory, "parallel");
+                    var collection = new Collection(parallelArchive, client, uploader);
                     Task<string> work = collection.Add(post, settings, DateTimeOffset.Now, disk, telegram, stop.Token);
                     try
                     {
@@ -262,10 +262,10 @@ namespace ArchiveBrowser
                         input.Resume();
                         await work;
                     }
-                    string saved = Directory.GetFiles(Path.Combine(archive, Collection.MainFolder), "*.mp4",
+                    string saved = Directory.GetFiles(Path.Combine(parallelArchive, Collection.MainFolder), "*.mp4",
                                                       SearchOption.AllDirectories).Single();
                     Assert(disk.State == TransferState.Complete && telegram.State == TransferState.Complete &&
-                           media.Requests == 1 && fake.FileBytes.SequenceEqual(new byte[] { 1, 2, 3, 4 }) &&
+                           pausedMedia.Requests == 1 && fake.FileBytes.SequenceEqual(new byte[] { 1, 2, 3, 4 }) &&
                            File.ReadAllBytes(saved).SequenceEqual(fake.FileBytes),
                            "both destinations receive the complete file from one download");
                 }
