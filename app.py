@@ -1,0 +1,707 @@
+"""34archive desktop application."""
+
+import asyncio
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import tkinter as tk
+import webbrowser
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from PIL import Image, ImageOps, ImageTk
+from telethon import errors
+
+import duplicates
+import telegram_archive as telegram
+from storage import (
+    INDEX, archive_lock, atomic_text, purge_files, put_in_trash, refresh_indexes,
+    restore_files, trash_entries,
+)
+
+DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "34archive"
+CONFIG = DATA / "settings.json"
+INK = "#182c44"
+MUTED = "#4f677e"
+BG = "#f0f5fa"
+SURFACE = "#ffffff"
+ACCENT = "#2161a5"
+
+
+class Stopped(Exception):
+    pass
+
+
+def read_config():
+    try:
+        return json.loads(CONFIG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def reveal(path):
+    if sys.platform == "win32":
+        os.startfile(str(path))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+def human_size(size):
+    if size >= 1073741824:
+        return f"{size / 1073741824:.2f} ГиБ"
+    if size >= 1048576:
+        return f"{size / 1048576:.1f} МиБ"
+    return f"{size / 1024:.1f} КиБ"
+
+
+def explain(error):
+    if isinstance(error, errors.FloodWaitError):
+        return f"Telegram попросил подождать {error.seconds} с. После паузы запустите выгрузку снова."
+    if isinstance(error, errors.ApiIdInvalidError):
+        return "Telegram отклонил API ID или API Hash. Проверьте данные на my.telegram.org."
+    if isinstance(error, errors.PhoneCodeExpiredError):
+        return "Код Telegram истёк. Запустите вход ещё раз."
+    if isinstance(error, (errors.ChannelPrivateError, errors.InviteHashExpiredError, errors.InviteHashInvalidError)):
+        return "Аккаунт не может открыть этот канал. Проверьте ссылку и доступ в Telegram."
+    return str(error) or type(error).__name__
+
+
+class App:
+    def __init__(self, window):
+        self.window = window
+        self.config = read_config()
+        self.events = queue.Queue()
+        self.cancelled = threading.Event()
+        self.buttons = []
+        self.busy = False
+        self.closing = False
+        self.result_root = None
+        self.trash_root = None
+        self.last_folder = self.config.get("last_folder", "")
+        self.groups = []
+        self.rows = {}
+        self.group_rows = {}
+        self.marked = set()
+        self.trash_rows = {}
+        self.thumbnails = [None, None]
+
+        self.directory = tk.StringVar(value=self.config.get("directory", str(Path.home() / "Telegram Archive")))
+        self.channel = tk.StringVar(value=self.config.get("channel", ""))
+        self.api_id = tk.StringVar(value=self.config.get("api_id", ""))
+        self.api_hash = tk.StringVar(value=self.config.get("api_hash", ""))
+        self.auto_scan = tk.BooleanVar(value=self.config.get("auto_scan", True))
+        self.status = tk.StringVar(value="Готово")
+        self.summary = tk.StringVar(value="Запустите поиск в папке архива.")
+        self.trash_summary = tk.StringVar(value="Обновите список файлов в корзине.")
+        self.build()
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.after(65, self.poll)
+
+    def button(self, parent, label, command, accent=False):
+        button = ttk.Button(parent, text=label, command=command, style="Accent.TButton" if accent else "TButton")
+        self.buttons.append(button)
+        return button
+
+    def build(self):
+        self.window.title("34archive — архив Telegram")
+        self.window.geometry("1050x705")
+        self.window.minsize(860, 610)
+        self.window.configure(background=BG)
+        style = ttk.Style(self.window)
+        style.theme_use("clam")
+        self.window.option_add("*Font", ("Segoe UI" if os.name == "nt" else "DejaVu Sans", 10))
+        style.configure(".", background=BG, foreground=INK)
+        style.configure("TButton", padding=(11, 7))
+        style.configure("Accent.TButton", background=ACCENT, foreground="white", bordercolor=ACCENT)
+        style.map("Accent.TButton", background=[("disabled", "#a4b3c2"), ("active", "#174b83")],
+                  foreground=[("disabled", "white")])
+        style.configure("Title.TLabel", font=("Segoe UI" if os.name == "nt" else "DejaVu Sans", 25, "bold"))
+        style.configure("Muted.TLabel", foreground=MUTED)
+        style.configure("TEntry", fieldbackground=SURFACE, padding=6)
+        style.configure("TNotebook.Tab", padding=(15, 8))
+        style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, rowheight=25)
+        style.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", "white")])
+
+        layout = ttk.Frame(self.window, padding=(22, 15))
+        layout.pack(fill="both", expand=True)
+        header = ttk.Frame(layout)
+        header.pack(fill="x", pady=(0, 12))
+        ttk.Label(header, text="34archive", style="Title.TLabel").pack(side="left")
+        ttk.Label(header, text="Локальный архив Telegram", style="Muted.TLabel").pack(side="left", padx=14)
+
+        directory = ttk.Frame(layout)
+        directory.pack(fill="x", pady=(0, 12))
+        ttk.Label(directory, text="Папка архива").pack(side="left", padx=(0, 12))
+        ttk.Entry(directory, textvariable=self.directory).pack(side="left", fill="x", expand=True)
+        self.button(directory, "Выбрать…", self.choose_folder).pack(side="left", padx=6)
+        self.button(directory, "Открыть", self.open_root).pack(side="left")
+
+        self.tabs = ttk.Notebook(layout)
+        self.tabs.pack(fill="both", expand=True)
+        for name, method in (("Выгрузка", self.download_tab), ("Дубликаты", self.duplicates_tab),
+                             ("Корзина", self.trash_tab)):
+            page = ttk.Frame(tabs, padding=16)
+            self.tabs.add(page, text=name)
+            method(page)
+
+        footer = ttk.Frame(layout)
+        footer.pack(fill="x", pady=(9, 0))
+        ttk.Label(footer, textvariable=self.status, style="Muted.TLabel", wraplength=730).pack(side="left")
+        self.stop_button = ttk.Button(footer, text="Остановить", command=self.stop, state="disabled")
+        self.stop_button.pack(side="right")
+        self.progress = ttk.Progressbar(footer, mode="determinate", length=135, maximum=100)
+        self.progress.pack(side="right", padx=(12, 8))
+
+    def download_tab(self, page):
+        page.columnconfigure(1, weight=1)
+        for row, label, variable in (
+            (0, "Канал", self.channel), (2, "API ID", self.api_id), (3, "API Hash", self.api_hash)
+        ):
+            ttk.Label(page, text=label).grid(row=row, column=0, sticky="w", padx=(0, 16), pady=5)
+            ttk.Entry(page, textvariable=variable, show="•" if row == 3 else "").grid(
+                row=row, column=1, sticky="ew", pady=5
+            )
+        self.button(page, "Мои каналы…", self.list_channels).grid(row=0, column=2, sticky="ew", padx=(8, 0))
+        ttk.Label(page, text="Имя @канала, ссылка t.me или ID", style="Muted.TLabel").grid(
+            row=1, column=1, sticky="w", pady=(0, 12)
+        )
+        self.button(page, "Получить API ID и Hash", lambda: webbrowser.open("https://my.telegram.org/apps")).grid(
+            row=2, column=2, rowspan=2, sticky="ew", padx=(8, 0)
+        )
+        controls = ttk.Frame(page)
+        controls.grid(row=4, column=0, columnspan=3, sticky="ew", pady=16)
+        self.button(controls, "Скачать / обновить", self.download, accent=True).pack(side="left")
+        self.button(controls, "Открыть публикации", self.open_publications).pack(side="left", padx=8)
+        ttk.Checkbutton(controls, text="Искать дубликаты после выгрузки", variable=self.auto_scan).pack(side="left", padx=8)
+
+        self.log = tk.Text(page, state="disabled", height=8, wrap="word", bg=SURFACE,
+                           fg=INK, relief="flat", padx=10, pady=9)
+        self.log.grid(row=5, column=0, columnspan=3, sticky="nsew")
+        page.rowconfigure(5, weight=1)
+        self.log_event("После первого входа текущий сеанс Telegram сохраняется на этом компьютере.")
+
+    def duplicates_tab(self, page):
+        controls = ttk.Frame(page)
+        controls.pack(fill="x", pady=(0, 8))
+        self.button(controls, "Найти дубликаты", self.scan, accent=True).pack(side="left")
+        self.button(controls, "Отметить / снять", self.toggle_marks).pack(side="left", padx=6)
+        self.button(controls, "Отметить точные копии", self.mark_exact).pack(side="left")
+        self.button(controls, "В корзину", self.send_to_trash).pack(side="right")
+        ttk.Label(page, textvariable=self.summary, style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+
+        split = ttk.Panedwindow(page, orient="horizontal")
+        split.pack(fill="both", expand=True)
+        left = ttk.Frame(split)
+        right = ttk.Frame(split, padding=(12, 2))
+        split.add(left, weight=3)
+        split.add(right, weight=2)
+
+        self.tree = ttk.Treeview(left, columns=("mark", "size"))
+        self.tree.heading("#0", text="Группы и файлы")
+        self.tree.heading("mark", text="Выбор")
+        self.tree.heading("size", text="Размер")
+        self.tree.column("#0", width=265, minwidth=130)
+        self.tree.column("mark", width=65, stretch=False, anchor="center")
+        self.tree.column("size", width=80, stretch=False, anchor="e")
+        scrollbar = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self.preview_selection)
+        self.tree.bind("<space>", self.toggle_marks)
+        self.tree.bind("<Double-1>", self.double_click)
+        self.preview_labels = []
+        self.preview_names = []
+        for label in ("Для сравнения", "Выбранный файл"):
+            ttk.Label(right, text=label).pack(anchor="w", pady=(4, 0))
+            caption = ttk.Label(right, text="—", style="Muted.TLabel", wraplength=310)
+            caption.pack(anchor="w")
+            picture = ttk.Label(right, text="", anchor="center")
+            picture.pack(fill="both", expand=True)
+            self.preview_labels.append(picture)
+            self.preview_names.append(caption)
+
+    def trash_tab(self, page):
+        controls = ttk.Frame(page)
+        controls.pack(fill="x", pady=(0, 8))
+        self.button(controls, "Обновить", self.load_trash).pack(side="left")
+        self.button(controls, "Восстановить выбранное", self.restore, accent=True).pack(side="left", padx=6)
+        self.button(controls, "Удалить навсегда…", self.purge).pack(side="right")
+        ttk.Label(page, textvariable=self.trash_summary, style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+        self.trash_tree = ttk.Treeview(page, columns=("path",), show="headings", selectmode="extended")
+        self.trash_tree.heading("path", text="Исходный путь файла")
+        scrollbar = ttk.Scrollbar(page, orient="vertical", command=self.trash_tree.yview)
+        self.trash_tree.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.trash_tree.pack(side="left", fill="both", expand=True)
+
+    def root(self):
+        value = self.directory.get().strip()
+        if not value:
+            raise ValueError("Выберите папку архива.")
+        return Path(value).expanduser().resolve()
+
+    def save_config(self):
+        DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
+        atomic_text(CONFIG, json.dumps({
+            "directory": self.directory.get(), "channel": self.channel.get(),
+            "api_id": self.api_id.get(), "api_hash": self.api_hash.get(), "last_folder": self.last_folder,
+            "auto_scan": self.auto_scan.get(),
+        }, ensure_ascii=False, indent=2))
+        if os.name != "nt":
+            CONFIG.chmod(0o600)
+
+    def choose_folder(self):
+        path = filedialog.askdirectory(parent=self.window, title="Папка архива Telegram")
+        if path:
+            self.directory.set(path)
+            try:
+                self.save_config()
+            except OSError as error:
+                messagebox.showerror("Папка архива", explain(error), parent=self.window)
+
+    def open_root(self):
+        try:
+            directory = self.root()
+            if not directory.is_dir():
+                raise ValueError("Эта папка ещё не создана. Сначала скачайте канал или выберите существующую папку.")
+            reveal(directory)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Папка архива", explain(error), parent=self.window)
+
+    def open_publications(self):
+        try:
+            folder = Path(self.last_folder)
+            index = folder / INDEX
+            if not index.is_file() or folder.parent != self.root():
+                raise ValueError("Сначала скачайте или обновите канал в выбранной папке.")
+            reveal(index)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Публикации", explain(error), parent=self.window)
+
+    def log_event(self, text):
+        self.log.config(state="normal")
+        self.log.insert("end", text + "\n")
+        self.log.see("end")
+        self.log.config(state="disabled")
+
+    def check(self):
+        if self.cancelled.is_set():
+            raise Stopped()
+
+    def report(self, text, received=0, total=0):
+        self.events.put(("progress", (text, received, total)))
+
+    def ask(self, title, text, secret=False):
+        reply = queue.Queue()
+        self.events.put(("ask", (title, text, secret, reply)))
+        while True:
+            self.check()
+            try:
+                answer = reply.get(timeout=0.2)
+                if answer is None:
+                    raise Stopped()
+                return answer
+            except queue.Empty:
+                continue
+
+    def start(self, text, run, done):
+        if self.busy:
+            return
+        self.busy = True
+        self.cancelled.clear()
+        self.status.set(text)
+        for button in self.buttons:
+            button.state(["disabled"])
+        self.stop_button.state(["!disabled"])
+
+        def worker():
+            try:
+                result = run()
+            except Stopped:
+                self.events.put(("stopped", None))
+            except Exception as error:
+                self.events.put(("error", explain(error)))
+            else:
+                self.events.put(("result", (done, result)))
+            finally:
+                self.events.put(("finish", None))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def stop(self):
+        self.cancelled.set()
+        self.status.set("Остановка…")
+        self.stop_button.state(["disabled"])
+
+    def close(self):
+        if self.busy:
+            self.closing = True
+            self.stop()
+        else:
+            self.window.destroy()
+
+    def poll(self):
+        try:
+            for _ in range(80):
+                kind, value = self.events.get_nowait()
+                if kind == "progress" and not self.cancelled.is_set():
+                    text, received, total = value
+                    self.status.set(text)
+                    self.progress["value"] = received * 100 / total if total else 0
+                elif kind == "ask":
+                    title, text, secret, reply = value
+                    reply.put(None if self.cancelled.is_set() else simpledialog.askstring(
+                        title, text, show="•" if secret else "", parent=self.window
+                    ))
+                elif kind == "error":
+                    self.status.set("Операция прервана")
+                    if not self.closing:
+                        self.log_event(value)
+                        messagebox.showerror("34archive", value, parent=self.window)
+                elif kind == "stopped":
+                    self.status.set("Операция остановлена")
+                    self.log_event("Операция остановлена. Сохранённые файлы остались в архиве.")
+                elif kind == "result" and not self.closing:
+                    callback, result = value
+                    try:
+                        callback(result)
+                    except (OSError, ValueError) as error:
+                        messagebox.showerror("34archive", explain(error), parent=self.window)
+                elif kind == "finish":
+                    self.busy = False
+                    if self.closing:
+                        self.window.destroy()
+                        return
+                    for button in self.buttons:
+                        button.state(["!disabled"])
+                    self.stop_button.state(["disabled"])
+                    self.progress["value"] = 0
+        except queue.Empty:
+            pass
+        self.window.after(65, self.poll)
+
+    def credentials(self):
+        api_id, api_hash = self.api_id.get().strip(), self.api_hash.get().strip()
+        if not api_id.isascii() or not api_id.isdecimal() or not 0 < int(api_id) < 2**31:
+            raise ValueError("Укажите числовой API ID с my.telegram.org/apps.")
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
+            raise ValueError("Укажите API Hash с my.telegram.org/apps.")
+        self.save_config()
+        return int(api_id), api_hash
+
+    def list_channels(self):
+        try:
+            credentials = self.credentials()
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Вход в Telegram", explain(error), parent=self.window)
+            return
+
+        async def run():
+            async with telegram.connection(DATA.resolve(), *credentials, self.ask, self.check) as client:
+                return await telegram.channels(client, self.check)
+
+        self.start("Подключение к Telegram…", lambda: asyncio.run(run()), self.channel_picker)
+
+    def channel_picker(self, channels):
+        self.status.set(f"Доступные каналы · {len(channels)}")
+        if not channels:
+            messagebox.showinfo("Мои каналы", "В аккаунте не найдено каналов.", parent=self.window)
+            return
+        popup = tk.Toplevel(self.window)
+        popup.title("Мои каналы Telegram")
+        popup.geometry("480x370")
+        popup.transient(self.window)
+        popup.grab_set()
+        box = ttk.Frame(popup, padding=12)
+        box.pack(fill="both", expand=True)
+        names = tk.Listbox(box, exportselection=False)
+        scrollbar = ttk.Scrollbar(box, orient="vertical", command=names.yview)
+        names.configure(yscrollcommand=scrollbar.set)
+        for channel_id, title, username in channels:
+            names.insert("end", f"{title} · @{username}" if username else f"{title} · {channel_id}")
+        names.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        box.rowconfigure(0, weight=1)
+        box.columnconfigure(0, weight=1)
+
+        def pick(_=None):
+            selected = names.curselection()
+            if selected:
+                channel_id, _, username = channels[selected[0]]
+                self.channel.set(f"@{username}" if username else str(channel_id))
+                popup.destroy()
+
+        ttk.Button(box, text="Выбрать", command=pick).grid(row=1, column=0, sticky="e", pady=(8, 0))
+        names.selection_set(0)
+        names.focus_set()
+        names.bind("<Double-1>", pick)
+        names.bind("<Return>", pick)
+        popup.bind("<Escape>", lambda _: popup.destroy())
+
+    def download(self):
+        try:
+            root = self.root()
+            name = self.channel.get().strip()
+            telegram.parse_channel(name)
+            credentials = self.credentials()
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Выгрузка", explain(error), parent=self.window)
+            return
+
+        async def run():
+            async with telegram.connection(DATA.resolve(), *credentials, self.ask, self.check) as client:
+                self.report("Чтение истории канала…")
+                channel = await telegram.resolve_channel(client, name)
+                with archive_lock(root):
+                    return await telegram.download(client, channel, root, self.report, self.check)
+
+        self.start("Подключение к Telegram…", lambda: asyncio.run(run()), self.downloaded)
+
+    def downloaded(self, result):
+        folder, posts, files, failures = result
+        self.last_folder = str(folder)
+        self.save_config()
+        summary = f"Новых публикаций · {posts}   Файлов обработано · {files}   Постов с ошибками · {failures}"
+        self.status.set(summary)
+        self.log_event(summary)
+        self.log_event(str(folder))
+        if failures:
+            self.log_event("Ошибки указаны в списке публикаций. Повторная выгрузка попробует скачать эти вложения снова.")
+        if self.auto_scan.get() and self.root() == folder.parent:
+            self.window.after_idle(lambda: self.scan(automatic=True) if not self.closing else None)
+
+    def scan(self, automatic=False):
+        try:
+            root = self.root()
+            if not root.is_dir():
+                raise ValueError("Сначала выберите папку со скачанным архивом.")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Дубликаты", explain(error), parent=self.window)
+            return
+
+        def run():
+            with archive_lock(root):
+                return root, *duplicates.scan(root, self.report, self.check)
+
+        def done(result):
+            self.scanned(result)
+            if automatic and self.groups:
+                self.tabs.select(1)
+
+        self.start("Поиск файлов архива…", run, done)
+
+    def scanned(self, result):
+        self.result_root, self.groups, errors_found = result
+        self.marked.clear()
+        self.rows.clear()
+        self.group_rows.clear()
+        self.tree.delete(*self.tree.get_children())
+        for index, group in enumerate(self.groups):
+            title = "Точные копии" if group.exact else "Похожие изображения"
+            row = self.tree.insert("", "end", text=f"{title} · {len(group.files)}", open=index == 0)
+            self.group_rows[row] = group
+            for file in group.files:
+                child = self.tree.insert(row, "end", text=file.path.name, values=("", human_size(file.size)))
+                self.rows[child] = (group, file)
+        if self.rows:
+            first = self.tree.get_children(self.tree.get_children()[0])[1]
+            self.tree.selection_set(first)
+            self.tree.focus(first)
+        else:
+            self.show_preview(0, None)
+            self.show_preview(1, None)
+        self.status.set("Поиск завершён")
+        self.update_summary()
+        if errors_found:
+            self.log_event(f"При поиске пропущено файлов · {len(errors_found)}")
+            for entry in errors_found[:12]:
+                self.log_event(entry)
+
+    def update_summary(self):
+        exact = sum(group.exact for group in self.groups)
+        self.summary.set(
+            f"Точные группы · {exact}    Похожие группы · {len(self.groups) - exact}    "
+            f"Отмечено файлов · {len(self.marked)}"
+        )
+
+    def show_preview(self, slot, file):
+        picture = self.preview_labels[slot]
+        caption = self.preview_names[slot]
+        self.thumbnails[slot] = None
+        if file is None:
+            picture.configure(image="", text="")
+            caption.configure(text="—")
+            return
+        caption.configure(text=f"{file.path.name} · {human_size(file.size)}")
+        try:
+            if not file.unchanged():
+                raise OSError()
+            with Image.open(file.path) as original:
+                original.draft("RGB", (320, 142))
+                original.thumbnail((310, 143), Image.Resampling.LANCZOS)
+                thumbnail = ImageOps.exif_transpose(original).convert("RGBA")
+                self.thumbnails[slot] = ImageTk.PhotoImage(thumbnail, master=self.window)
+        except (OSError, ValueError, Image.DecompressionBombError):
+            picture.configure(image="", text="Предпросмотр недоступен")
+        else:
+            picture.configure(image=self.thumbnails[slot], text="")
+
+    def preview_selection(self, _=None):
+        row = self.tree.focus()
+        if row in self.rows:
+            group, selected = self.rows[row]
+            peer = next(file for file in group.files if file != selected)
+            self.show_preview(0, peer)
+            self.show_preview(1, selected)
+        elif row in self.group_rows:
+            first, second, *_ = self.group_rows[row].files
+            self.show_preview(0, first)
+            self.show_preview(1, second)
+
+    def double_click(self, event):
+        row = self.tree.identify_row(event.y)
+        if row in self.rows:
+            self.toggle_marks()
+            return "break"
+        return None
+
+    def toggle_marks(self, _=None):
+        if self.busy:
+            return "break"
+        selected = {self.rows[row][1].path for row in self.tree.selection() if row in self.rows}
+        self.marked.symmetric_difference_update(selected)
+        self.show_marks()
+        return "break"
+
+    def mark_exact(self):
+        self.marked = {file.path for group in self.groups if group.exact for file in group.files[1:]}
+        self.show_marks()
+
+    def show_marks(self):
+        for row, (_, file) in self.rows.items():
+            self.tree.set(row, "mark", "✓" if file.path in self.marked else "")
+        self.update_summary()
+
+    def send_to_trash(self):
+        if not self.marked:
+            messagebox.showinfo("Дубликаты", "Выберите файлы и нажмите «Отметить / снять».", parent=self.window)
+            return
+        try:
+            root = self.root()
+            if root != self.result_root:
+                raise ValueError("Папка архива изменилась. Запустите поиск ещё раз.")
+            selected = set(self.marked)
+            affected = [group for group in self.groups if any(file.path in selected for file in group.files)]
+            if any(all(file.path in selected for file in group.files) for group in affected):
+                raise ValueError("Оставьте хотя бы один файл в каждой группе.")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Дубликаты", explain(error), parent=self.window)
+            return
+        if not messagebox.askyesno("В корзину", f"Переместить отмеченные файлы в корзину архива · {len(selected)}?",
+                                   parent=self.window):
+            return
+
+        def run():
+            with archive_lock(root):
+                self.check()
+                if any(not file.unchanged() for group in affected for file in group.files):
+                    raise ValueError("Файлы изменились после поиска. Запустите поиск ещё раз.")
+                moved, failures = put_in_trash(root, sorted(selected))
+                failures.extend(refresh_indexes(root / path.parts[0] for path in moved))
+                return root, moved, failures
+
+        self.start("Перемещение в корзину…", run, self.trashed)
+
+    def trashed(self, result):
+        root, moved, failures = result
+        self.scanned((root, [], []))
+        self.summary.set("Запустите поиск ещё раз, чтобы обновить результаты.")
+        self.status.set(f"В корзину перемещено файлов · {len(moved)}")
+        self.display_trash((root, trash_entries(root)))
+        self.show_failures(failures)
+
+    def load_trash(self):
+        try:
+            root = self.root()
+            self.display_trash((root, trash_entries(root)))
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Корзина", explain(error), parent=self.window)
+
+    def display_trash(self, result):
+        self.trash_root, entries = result
+        self.trash_tree.delete(*self.trash_tree.get_children())
+        self.trash_rows.clear()
+        for entry, relative in entries:
+            row = self.trash_tree.insert("", "end", values=(str(relative),))
+            self.trash_rows[row] = (entry, relative)
+        self.trash_summary.set(f"Файлов в корзине · {len(entries)}")
+
+    def restore(self):
+        self.change_trash(permanent=False)
+
+    def purge(self):
+        self.change_trash(permanent=True)
+
+    def change_trash(self, permanent):
+        selected = [self.trash_rows[row] for row in self.trash_tree.selection()]
+        if not selected:
+            return
+        try:
+            root = self.root()
+            if root != self.trash_root:
+                raise ValueError("Папка архива изменилась. Обновите список корзины.")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Корзина", explain(error), parent=self.window)
+            return
+
+        if permanent and not messagebox.askyesno(
+            "Удалить навсегда",
+            f"Удалить {len(selected)} выбранных файлов из локальной корзины? Восстановить их через приложение будет невозможно.",
+            parent=self.window,
+        ):
+            return
+
+        def run():
+            with archive_lock(root):
+                self.check()
+                if permanent:
+                    changed, failures = purge_files(root, selected)
+                else:
+                    changed, failures = restore_files(root, selected)
+                    failures.extend(refresh_indexes(root / path.parts[0] for path in changed))
+                return (root, trash_entries(root)), changed, failures
+
+        def done(result):
+            remaining, changed, failures = result
+            self.display_trash(remaining)
+            verb = "Удалено" if permanent else "Восстановлено"
+            self.status.set(f"{verb} файлов · {len(changed)}")
+            self.show_failures(failures)
+
+        self.start("Обновление корзины…", run, done)
+
+    def show_failures(self, failures):
+        if failures:
+            self.log_event("\n".join(failures))
+            messagebox.showwarning("34archive", "\n".join(failures[:5]), parent=self.window)
+
+
+def main():
+    window = tk.Tk()
+    App(window)
+    if "--smoke-test" in sys.argv:
+        window.update()
+        window.destroy()
+    else:
+        window.mainloop()
+
+
+if __name__ == "__main__":
+    main()
