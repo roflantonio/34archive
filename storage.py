@@ -3,6 +3,7 @@
 import html
 import json
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager
@@ -15,6 +16,21 @@ CATEGORIES = (
 )
 TRASH = ".34archive-trash"
 INDEX = "Публикации.html"
+BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]')
+
+
+def safe_name(name, default_ext):
+    name = BAD_FILENAME.sub("_", name or "").strip(" .")
+    suffix = Path(name).suffix
+    if not re.fullmatch(r"\.[A-Za-z0-9]{1,12}", suffix):
+        suffix = default_ext
+        stem = name
+    else:
+        stem = name[:-len(suffix)]
+    if not re.fullmatch(r"\.[A-Za-z0-9]{1,12}", suffix or ""):
+        suffix = ".bin"
+    stem = stem.encode("utf-16-le", "ignore")[:144].decode("utf-16-le", "ignore").strip(" .")
+    return (stem or "файл") + suffix
 
 
 def channel_folders(root):

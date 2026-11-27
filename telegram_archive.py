@@ -11,10 +11,11 @@ from urllib.parse import urlsplit
 from telethon import TelegramClient, errors, functions, types, utils
 from telethon.tl.custom.file import File
 
-from storage import archive_lock, contained, export_index, open_database, save_setting, setting
+from storage import (
+    archive_lock, contained, export_index, open_database, safe_name, save_setting, setting,
+)
 
 PUBLIC_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{2,31}")
-BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]')
 
 
 def parse_channel(value):
@@ -128,20 +129,6 @@ async def connection(data_dir, api_id, api_hash, ask, check):
             yield client
         finally:
             await client.disconnect()
-
-
-def safe_name(name, default_ext):
-    name = BAD_FILENAME.sub("_", name or "").strip(" .")
-    suffix = Path(name).suffix
-    if not re.fullmatch(r"\.[A-Za-z0-9]{1,12}", suffix):
-        suffix = default_ext
-        stem = name
-    else:
-        stem = name[:-len(suffix)]
-    if not re.fullmatch(r"\.[A-Za-z0-9]{1,12}", suffix or ""):
-        suffix = ".bin"
-    stem = stem.encode("utf-16-le", "ignore")[:144].decode("utf-16-le", "ignore").strip(" .")
-    return (stem or "файл") + suffix
 
 
 def document_kind(document):

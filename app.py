@@ -16,6 +16,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from PIL import Image, ImageOps, ImageTk
 from telethon import errors
 
+import desktop_import
 import duplicates
 import telegram_archive as telegram
 from storage import (
@@ -83,6 +84,7 @@ class App:
         self.closing = False
         self.result_root = None
         self.trash_root = None
+        self.scan_after_task = False
         self.last_folder = self.config.get("last_folder", "")
         self.groups = []
         self.rows = {}
@@ -92,12 +94,14 @@ class App:
         self.thumbnails = [None, None]
 
         self.directory = tk.StringVar(value=self.config.get("directory", str(Path.home() / "Telegram Archive")))
+        self.export_path = tk.StringVar()
         self.channel = tk.StringVar(value=self.config.get("channel", ""))
         self.api_id = tk.StringVar(value=self.config.get("api_id", ""))
         self.api_hash = tk.StringVar(value=self.config.get("api_hash", ""))
         self.auto_scan = tk.BooleanVar(value=self.config.get("auto_scan", True))
         self.status = tk.StringVar(value="Готово")
         self.summary = tk.StringVar(value="Запустите поиск в папке архива.")
+        self.import_summary = tk.StringVar()
         self.trash_summary = tk.StringVar(value="Обновите список файлов в корзине.")
         self.build()
         self.window.protocol("WM_DELETE_WINDOW", self.close)
@@ -144,11 +148,17 @@ class App:
 
         self.tabs = ttk.Notebook(layout)
         self.tabs.pack(fill="both", expand=True)
-        for name, method in (("Выгрузка", self.download_tab), ("Дубликаты", self.duplicates_tab),
-                             ("Корзина", self.trash_tab)):
+        for name, method in (
+            ("Импорт из Telegram Desktop", self.import_tab),
+            ("Прямая выгрузка", self.download_tab),
+            ("Дубликаты", self.duplicates_tab),
+            ("Корзина", self.trash_tab),
+        ):
             page = ttk.Frame(self.tabs, padding=16)
             self.tabs.add(page, text=name)
             method(page)
+        if self.api_id.get() and self.api_hash.get():
+            self.tabs.select(self.download_page)
 
         footer = ttk.Frame(layout)
         footer.pack(fill="x", pady=(9, 0))
@@ -158,7 +168,34 @@ class App:
         self.progress = ttk.Progressbar(footer, mode="determinate", length=135, maximum=100)
         self.progress.pack(side="right", padx=(12, 8))
 
+    def import_tab(self, page):
+        page.columnconfigure(1, weight=1)
+        ttk.Label(
+            page,
+            text="В Telegram Desktop откройте канал и выберите ⋯ → Экспорт истории чата.\n"
+                 "Отметьте нужные типы файлов и выберите формат JSON.",
+            justify="left",
+            wraplength=670,
+        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 16))
+
+        ttk.Label(page, text="Файл экспорта").grid(row=1, column=0, sticky="w", padx=(0, 12))
+        ttk.Entry(page, textvariable=self.export_path).grid(row=1, column=1, sticky="ew")
+        self.button(page, "Выбрать result.json…", self.choose_export).grid(
+            row=1, column=2, padx=(8, 0), sticky="ew"
+        )
+        controls = ttk.Frame(page)
+        controls.grid(row=2, column=0, columnspan=3, sticky="ew", pady=14)
+        self.button(controls, "Импортировать", self.import_export, accent=True).pack(side="left")
+        self.button(controls, "Открыть публикации", self.open_publications).pack(side="left", padx=8)
+        ttk.Checkbutton(
+            controls, text="Искать дубликаты после импорта", variable=self.auto_scan
+        ).pack(side="left", padx=8)
+        ttk.Label(page, textvariable=self.import_summary, style="Muted.TLabel", wraplength=670).grid(
+            row=3, column=0, columnspan=3, sticky="w"
+        )
+
     def download_tab(self, page):
+        self.download_page = page
         page.columnconfigure(1, weight=1)
         for row, label, variable in (
             (0, "Канал", self.channel), (2, "API ID", self.api_id), (3, "API Hash", self.api_hash)
@@ -187,6 +224,7 @@ class App:
         self.log_event("После первого входа текущий сеанс Telegram сохраняется на этом компьютере.")
 
     def duplicates_tab(self, page):
+        self.duplicates_page = page
         controls = ttk.Frame(page)
         controls.pack(fill="x", pady=(0, 8))
         self.button(controls, "Найти дубликаты", self.scan, accent=True).pack(side="left")
@@ -280,7 +318,7 @@ class App:
             folder = Path(self.last_folder)
             index = folder / INDEX
             if not index.is_file() or folder.parent != self.root():
-                raise ValueError("Сначала скачайте или обновите канал в выбранной папке.")
+                raise ValueError("Сначала импортируйте архив или скачайте канал в выбранную папку.")
             reveal(index)
         except (OSError, ValueError) as error:
             messagebox.showerror("Публикации", explain(error), parent=self.window)
@@ -383,6 +421,9 @@ class App:
                         button.state(["!disabled"])
                     self.stop_button.state(["disabled"])
                     self.progress["value"] = 0
+                    if self.scan_after_task:
+                        self.scan_after_task = False
+                        self.window.after_idle(self.scan_automatically)
         except queue.Empty:
             pass
         self.window.after(65, self.poll)
@@ -445,6 +486,38 @@ class App:
         names.bind("<Return>", pick)
         popup.bind("<Escape>", lambda _: popup.destroy())
 
+    def choose_export(self):
+        path = filedialog.askopenfilename(
+            parent=self.window, title="Выберите result.json",
+            filetypes=[("Файл экспорта Telegram", "*.json")],
+        )
+        if path:
+            self.export_path.set(path)
+
+    def import_export(self):
+        try:
+            root = self.root()
+            source = Path(self.export_path.get().strip()).expanduser()
+            if not source.is_file() or source.suffix.lower() != ".json":
+                raise ValueError("Выберите result.json в папке экспорта Telegram Desktop.")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Импорт", explain(error), parent=self.window)
+            return
+
+        def run():
+            with archive_lock(root):
+                return desktop_import.import_channel(source, root, self.report, self.check)
+
+        self.start("Чтение экспорта Telegram Desktop…", run, self.imported)
+
+    def imported(self, result):
+        folder, posts, files, skipped = result
+        summary = f"Публикаций обработано · {posts}   Файлов скопировано · {files}"
+        if skipped:
+            summary += f"\nПостов с пропущенными вложениями · {skipped}. Причины указаны в списке публикаций."
+        self.import_summary.set(summary)
+        self.archive_ready(folder, summary)
+
     def download(self):
         try:
             root = self.root()
@@ -466,16 +539,22 @@ class App:
 
     def downloaded(self, result):
         folder, posts, files, failures = result
+        summary = f"Новых публикаций · {posts}   Файлов обработано · {files}   Постов с ошибками · {failures}"
+        self.archive_ready(folder, summary)
+        if failures:
+            self.log_event("Ошибки указаны в списке публикаций. Повторная выгрузка попробует скачать эти вложения снова.")
+
+    def archive_ready(self, folder, summary):
         self.last_folder = str(folder)
         self.save_config()
-        summary = f"Новых публикаций · {posts}   Файлов обработано · {files}   Постов с ошибками · {failures}"
         self.status.set(summary)
         self.log_event(summary)
         self.log_event(str(folder))
-        if failures:
-            self.log_event("Ошибки указаны в списке публикаций. Повторная выгрузка попробует скачать эти вложения снова.")
-        if self.auto_scan.get() and self.root() == folder.parent:
-            self.window.after_idle(lambda: self.scan(automatic=True) if not self.closing else None)
+        self.scan_after_task = self.auto_scan.get() and self.root() == folder.parent
+
+    def scan_automatically(self):
+        if not self.closing:
+            self.scan(automatic=True)
 
     def scan(self, automatic=False):
         try:
@@ -493,7 +572,7 @@ class App:
         def done(result):
             self.scanned(result)
             if automatic and self.groups:
-                self.tabs.select(1)
+                self.tabs.select(self.duplicates_page)
 
         self.start("Поиск файлов архива…", run, done)
 
