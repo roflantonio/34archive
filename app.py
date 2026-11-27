@@ -146,7 +146,7 @@ class App:
         self.tabs.pack(fill="both", expand=True)
         for name, method in (("Выгрузка", self.download_tab), ("Дубликаты", self.duplicates_tab),
                              ("Корзина", self.trash_tab)):
-            page = ttk.Frame(tabs, padding=16)
+            page = ttk.Frame(self.tabs, padding=16)
             self.tabs.add(page, text=name)
             method(page)
 
@@ -704,4 +704,14 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--smoke-test" in sys.argv:
+        try:
+            main()
+        except Exception:
+            if sys.stderr is not None:
+                import traceback
+
+                traceback.print_exc()
+            sys.exit(1)
+    else:
+        main()

@@ -3,7 +3,8 @@ name: Windows release
 on:
   push:
     branches: [main]
-    paths: [VERSION]
+    paths: [VERSION, .github/workflows/windows-release.yml]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,10 +21,14 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt "pyinstaller>=6.12,<7"
       - name: Run tests
-        run: python -m unittest discover -s tests -v
+        run: |
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python app.py --smoke-test
       - name: Package the application
         run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name 34archive app.py
       - name: Test the packaged application
+        timeout-minutes: 3
         shell: pwsh
         run: |
           $process = Start-Process -FilePath .\dist\34archive.exe -ArgumentList '--smoke-test' -Wait -PassThru
