@@ -173,7 +173,7 @@ namespace ArchiveBrowser
             var post = new SitePage
             {
                 Address = "https://rule34.xxx/index.php?page=post&s=view&id=32",
-                Id = 32, Media = "https://v.rule34.xxx/clip.mp4", Date = "2026-11-23"
+                Id = 32, Media = "https://v.rule34.xxx/clip.mp4"
             };
             Assert(!BrowserPolicy.ParseAddress(post.Address + "&api_key=fixture").Contains("api_key"),
                    "legacy credentials removed from tab URLs");
@@ -193,33 +193,81 @@ namespace ArchiveBrowser
             var fake = new RecordedBot();
             using (var uploader = new TelegramUploader(fake))
             {
-                Assert((await uploader.Send(new BotSettings(), image, CancellationToken.None)) != null,
+                Assert((await uploader.Send(new BotSettings(), image, new TransferProgress(), CancellationToken.None)) != null,
                        "local fallback without token");
                 Assert(fake.Requests == 0, "no outbound request without token");
-                Assert((await uploader.Send(settings, image, CancellationToken.None)) == null, "confirmed upload");
+                Assert((await uploader.Send(settings, image, new TransferProgress(), CancellationToken.None)) == null,
+                       "confirmed upload");
                 Assert(fake.Method == "/bot100000:synthetic_token_for_unit_test/sendPhoto", "upload route");
                 Assert(fake.Fields.SequenceEqual(new[] { "chat_id", "photo" }), "photo upload has no caption");
                 fake.Fail = true;
-                Assert((await uploader.Send(settings, image, CancellationToken.None)).Contains("11 с"), "retry interval");
+                Assert((await uploader.Send(settings, image, new TransferProgress(), CancellationToken.None)).Contains("11 с"),
+                       "retry interval");
                 string archive = Path.Combine(directory, "archive");
                 var media = new RecordedMedia();
                 using (var client = new Rule34Client(media))
                 {
                     var collection = new Collection(archive, client, uploader);
-                    string fallback = await collection.Add(post, settings, _ => { }, CancellationToken.None);
-                    Assert(fallback.Contains("Нету в ТГК") &&
-                           Directory.GetFiles(collection.PendingPath, "*.mp4", SearchOption.AllDirectories).Length == 1,
+                    var clickedAt = new DateTimeOffset(2026, 11, 27, 23, 14, 8, TimeSpan.FromHours(3));
+                    var disk = new TransferProgress();
+                    var telegram = new TransferProgress();
+                    string fallback = await collection.Add(post, settings, clickedAt, disk, telegram, CancellationToken.None);
+                    Assert(fallback.Contains("Нету в ТГК") && disk.State == TransferState.Complete &&
+                           telegram.State == TransferState.Failed,
                            "failed upload retains the file in the local album");
+                    string pending = Directory.GetFiles(collection.PendingPath, "*.mp4", SearchOption.AllDirectories).Single();
+                    Assert(Path.GetFileName(pending) == "post_32@27-11-2026_23-14-08.mp4",
+                           "download date and time appear in the filename");
+                    Assert(Math.Abs((File.GetCreationTimeUtc(pending) - clickedAt.UtcDateTime).TotalSeconds) < 1,
+                           "Windows file creation time matches the click");
                     fake.Fail = false;
-                    string success = await collection.Add(post, settings, _ => { }, CancellationToken.None);
+                    string success = await collection.Add(post, settings, clickedAt.AddDays(1),
+                                                          new TransferProgress(), new TransferProgress(), CancellationToken.None);
                     Assert(success.Contains("отправлено") && media.Requests == 1 &&
                            Directory.GetFiles(collection.PendingPath, "*.mp4", SearchOption.AllDirectories).Length == 0,
                            "confirmed upload moves the file without re-downloading");
+                    string confirmed = Directory.GetFiles(Path.Combine(archive, Collection.MainFolder), "*.mp4",
+                                                          SearchOption.AllDirectories).Single();
+                    Assert(Path.GetFileName(pending) == Path.GetFileName(confirmed),
+                           "retry retains the original filename");
+                    Assert(Math.Abs((File.GetCreationTimeUtc(confirmed) - clickedAt.UtcDateTime).TotalSeconds) < 1,
+                           "retry retains the original creation time");
                     Assert(fake.Fields.SequenceEqual(new[] { "chat_id", "video" }),
                            "collection sends the video without including the post URL");
                     int before = fake.Requests;
-                    await collection.Add(post, settings, _ => { }, CancellationToken.None);
+                    await collection.Add(post, settings, clickedAt,
+                                         new TransferProgress(), new TransferProgress(), CancellationToken.None);
                     Assert(fake.Requests == before, "re-adding a confirmed file does not re-upload");
+                }
+                using (var input = new PausedMedia())
+                using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6)))
+                {
+                    var media = new RecordedMedia(input);
+                    using var client = new Rule34Client(media);
+                    var disk = new TransferProgress();
+                    var telegram = new TransferProgress();
+                    string archive = Path.Combine(directory, "parallel");
+                    var collection = new Collection(archive, client, uploader);
+                    Task<string> work = collection.Add(post, settings, DateTimeOffset.Now, disk, telegram, stop.Token);
+                    try
+                    {
+                        while (telegram.Bytes == 0 && !work.IsCompleted)
+                            await Task.Delay(10, stop.Token);
+                        Assert(disk.Bytes == 2 && telegram.Bytes == 2 && disk.State == TransferState.Running &&
+                               disk.Total == -1 && telegram.Total == -1,
+                               "Telegram receives bytes while the local download is still in progress");
+                    }
+                    finally
+                    {
+                        input.Resume();
+                        await work;
+                    }
+                    string saved = Directory.GetFiles(Path.Combine(archive, Collection.MainFolder), "*.mp4",
+                                                      SearchOption.AllDirectories).Single();
+                    Assert(disk.State == TransferState.Complete && telegram.State == TransferState.Complete &&
+                           media.Requests == 1 && fake.FileBytes.SequenceEqual(new byte[] { 1, 2, 3, 4 }) &&
+                           File.ReadAllBytes(saved).SequenceEqual(fake.FileBytes),
+                           "both destinations receive the complete file from one download");
                 }
             }
         }
@@ -235,34 +283,60 @@ namespace ArchiveBrowser
             public int Requests { get; private set; }
             public string Method { get; private set; }
             public string[] Fields { get; private set; }
+            public byte[] FileBytes { get; private set; }
             public bool Fail { get; set; }
 
-            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 Requests++;
                 Method = request.RequestUri.AbsolutePath;
-                Fields = ((MultipartFormDataContent)request.Content)
-                    .Select(part => part.Headers.ContentDisposition.Name.Trim('"')).ToArray();
-                return Task.FromResult(new HttpResponseMessage(Fail ? (HttpStatusCode)429 : HttpStatusCode.OK)
+                var parts = (MultipartFormDataContent)request.Content;
+                Fields = parts.Select(part => part.Headers.ContentDisposition.Name.Trim('"')).ToArray();
+                if (!Fail)
+                    FileBytes = await parts.Last().ReadAsByteArrayAsync();
+                return new HttpResponseMessage(Fail ? (HttpStatusCode)429 : HttpStatusCode.OK)
                 {
                     Content = new StringContent(Fail
                         ? "{\"ok\":false,\"error_code\":429,\"parameters\":{\"retry_after\":11}}"
                         : "{\"ok\":true,\"result\":{\"message_id\":1}}")
-                });
+                };
             }
         }
 
         private sealed class RecordedMedia : HttpMessageHandler
         {
             public int Requests { get; private set; }
+            private readonly Stream input;
+
+            public RecordedMedia(Stream input = null) => this.input = input;
 
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 Requests++;
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent(new byte[] { 1, 2, 3 })
+                    Content = input == null ? (HttpContent)new ByteArrayContent(new byte[] { 1, 2, 3 }) : new StreamContent(input)
                 });
+            }
+        }
+
+        private sealed class PausedMedia : MemoryStream
+        {
+            private readonly TaskCompletionSource<bool> resumed =
+                new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public PausedMedia() : base(new byte[] { 1, 2, 3, 4 }) { }
+            public override bool CanSeek => false;
+            public void Resume() => resumed.TrySetResult(true);
+
+            public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken stop)
+            {
+                using (stop.Register(() => resumed.TrySetCanceled()))
+                {
+                    if (Position >= 2)
+                        await resumed.Task;
+                    return await base.ReadAsync(buffer, offset, Math.Min(count, 2), stop);
+                }
             }
         }
 

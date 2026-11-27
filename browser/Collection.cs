@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -33,33 +34,56 @@ namespace ArchiveBrowser
             };
         }
 
-        public async Task<string> Send(BotSettings settings, string path, CancellationToken stop)
+        private const string TooLarge = "Файл превышает допустимый размер для этого типа отправки через Bot API.";
+
+        public async Task<string> Send(BotSettings settings, string path, TransferProgress progress, CancellationToken stop)
+        {
+            using (var file = File.OpenRead(path))
+                return await Send(settings, Path.GetFileName(path), file.Length,
+                                  (buffer, count, token) => file.ReadAsync(buffer, 0, count, token), progress, stop);
+        }
+
+        public async Task<string> Send(BotSettings settings, string name, long? length,
+                                       Func<byte[], int, CancellationToken, Task<int>> read,
+                                       TransferProgress progress, CancellationToken stop)
         {
             if (!settings.Configured)
+            {
+                progress.State = TransferState.Skipped;
                 return "Настройте бота, чтобы отправлять файлы в Telegram.";
+            }
 
-            string extension = Path.GetExtension(path).ToLowerInvariant();
+            string extension = Path.GetExtension(name).ToLowerInvariant();
             string field = extension == ".mp4" ? "video" : extension == ".gif" ? "animation" :
                 extension == ".jpg" || extension == ".jpeg" || extension == ".png" ? "photo" : "document";
             long maxSize = (field == "photo" ? 10L : 50L) * 1024 * 1024;
-            if (new FileInfo(path).Length > maxSize)
-                return "Файл превышает допустимый размер для этого типа отправки через Bot API.";
+            if (length > maxSize)
+            {
+                progress.State = TransferState.Failed;
+                return TooLarge;
+            }
 
             string method = "send" + char.ToUpperInvariant(field[0]) + field.Substring(1);
             var url = new Uri("https://api.telegram.org/bot" + settings.Token + "/" + method);
+            using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(stop))
             using (var request = new HttpRequestMessage(HttpMethod.Post, url))
             using (var form = new MultipartFormDataContent())
-            using (var file = File.OpenRead(path))
             {
+                attempt.CancelAfter(http.Timeout);
                 form.Add(new StringContent(settings.Chat), "chat_id");
-                var payload = new StreamContent(file);
+                var payload = new UploadContent(read, length, maxSize, progress, attempt.Token);
                 payload.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-                form.Add(payload, field, Path.GetFileName(path));
+                form.Add(payload, field, name);
                 request.Content = form;
+                if (!length.HasValue)
+                    request.Headers.TransferEncodingChunked = true;
+                progress.Start(length);
                 try
                 {
-                    using (HttpResponseMessage result = await http.SendAsync(request, stop))
+                    using (HttpResponseMessage result = await http.SendAsync(request, attempt.Token))
                     {
+                        if (payload.ExceedsLimit)
+                            return TooLarge;
                         TelegramReply reply = null;
                         try
                         {
@@ -70,7 +94,10 @@ namespace ArchiveBrowser
                             // Use the HTTP status when the Bot API has no JSON response.
                         }
                         if (result.IsSuccessStatusCode && reply?.ok == true)
+                        {
+                            progress.State = TransferState.Complete;
                             return null;
+                        }
                         int code = reply?.error_code > 0 ? reply.error_code : (int)result.StatusCode;
                         if (code == 429 && reply?.parameters?.retry_after > 0)
                             return $"Лимит Telegram. Повторить можно через {reply.parameters.retry_after} с.";
@@ -81,9 +108,60 @@ namespace ArchiveBrowser
                         return $"Telegram не подтвердил отправку (код {code}).";
                     }
                 }
-                catch (Exception error) when (error is HttpRequestException || error is TaskCanceledException)
+                catch (Exception error) when (error is HttpRequestException || error is IOException ||
+                                              error is OperationCanceledException)
                 {
-                    return "Telegram не подтвердил отправку.";
+                    return payload.ExceedsLimit ? TooLarge : "Telegram не подтвердил отправку.";
+                }
+                finally
+                {
+                    attempt.Cancel();
+                    if (progress.State == TransferState.Running)
+                        progress.State = TransferState.Failed;
+                }
+            }
+        }
+
+        private sealed class UploadContent : HttpContent
+        {
+            private readonly Func<byte[], int, CancellationToken, Task<int>> read;
+            private readonly long? length;
+            private readonly long maximum;
+            private readonly TransferProgress progress;
+            private readonly CancellationToken stop;
+            public volatile bool ExceedsLimit;
+
+            public UploadContent(Func<byte[], int, CancellationToken, Task<int>> read, long? length, long maximum,
+                                 TransferProgress progress, CancellationToken stop)
+            {
+                this.read = read;
+                this.length = length;
+                this.maximum = maximum;
+                this.progress = progress;
+                this.stop = stop;
+            }
+
+            protected override bool TryComputeLength(out long size)
+            {
+                size = length.GetValueOrDefault();
+                return length.HasValue;
+            }
+
+            protected override async Task SerializeToStreamAsync(Stream destination, TransportContext context)
+            {
+                var buffer = new byte[128 * 1024];
+                long sent = 0;
+                int count;
+                while ((count = await read(buffer, buffer.Length, stop).ConfigureAwait(false)) != 0)
+                {
+                    sent += count;
+                    if (sent > maximum)
+                    {
+                        ExceedsLimit = true;
+                        throw new IOException(TooLarge);
+                    }
+                    await destination.WriteAsync(buffer, 0, count, stop).ConfigureAwait(false);
+                    progress.Advance(count);
                 }
             }
         }
@@ -116,7 +194,8 @@ namespace ArchiveBrowser
             return result;
         }
 
-        public async Task<string> Add(SitePage post, BotSettings bot, Action<string> status, CancellationToken stop)
+        public async Task<string> Add(SitePage post, BotSettings bot, DateTimeOffset clickedAt,
+                                      TransferProgress download, TransferProgress upload, CancellationToken stop)
         {
             string extension = BrowserPolicy.MediaExtension(post.Media);
             if (extension == null)
@@ -134,11 +213,8 @@ namespace ArchiveBrowser
                 using (var sha = System.Security.Cryptography.SHA256.Create())
                     identity = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(post.Media)), 0, 12).Replace("-", "");
             }
-            string safeDate = "";
-            if (DateTime.TryParseExact(post.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                                      DateTimeStyles.None, out DateTime stamp))
-                safeDate = "@" + stamp.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
-            string name = "post_" + identity + safeDate + extension;
+            string stamp = clickedAt.ToString("dd-MM-yyyy_HH-mm-ss", CultureInfo.InvariantCulture);
+            string name = "post_" + identity + "@" + stamp + extension;
 
             string pending = SafeFolder(SafeFolder(root, PendingFolder), category);
             string confirmed = SafeFolder(SafeFolder(root, MainFolder), category);
@@ -151,36 +227,74 @@ namespace ArchiveBrowser
                 string local = Find(pending, identity, extension) ?? Path.Combine(pending, name);
                 string done = Find(confirmed, identity, extension);
                 if (done != null)
+                {
+                    download.State = upload.State = TransferState.Complete;
                     return "Файл уже в коллекции и в Telegram.";
+                }
 
+                string problem = null;
                 if (!File.Exists(local))
+                    problem = await Download(post, bot, clickedAt, local, receipt, download, upload, stop);
+                else
                 {
-                    status("Сохранение файла на ПК…");
-                    string part = Path.Combine(pending, "." + Guid.NewGuid().ToString("N") + ".part");
-                    try
-                    {
-                        await site.Download(post.Media, post.Address, part, stop);
-                        File.Move(part, local);
-                    }
-                    finally
-                    {
-                        if (File.Exists(part))
-                            File.Delete(part);
-                    }
+                    download.State = TransferState.Complete;
+                    if (File.Exists(receipt))
+                        upload.State = TransferState.Complete;
+                    else
+                        problem = Confirm(await uploader.Send(bot, local, upload, stop), receipt);
                 }
-                if (!File.Exists(receipt))
-                {
-                    if (bot.Configured)
-                        status("Файл на ПК. Отправка в Telegram…");
-                    string problem = await uploader.Send(bot, local, stop);
-                    if (problem != null)
-                        return "Сохранено в «Нету в ТГК». " + problem;
-                    BrowserStorage.Atomic(receipt, Encoding.UTF8.GetBytes(DateTime.UtcNow.ToString("O")));
-                }
-                string final = Path.Combine(confirmed, Path.GetFileName(local));
-                File.Move(local, final);
+                if (problem != null)
+                    return "Сохранено в «Нету в ТГК». " + problem;
+                File.Move(local, Path.Combine(confirmed, Path.GetFileName(local)));
                 return "Добавлено в коллекцию и отправлено в Telegram.";
             }
+        }
+
+        private async Task<string> Download(SitePage post, BotSettings bot, DateTimeOffset clickedAt, string local,
+                                            string receipt, TransferProgress download, TransferProgress upload,
+                                            CancellationToken stop)
+        {
+            string part = Path.Combine(Path.GetDirectoryName(local), "." + Guid.NewGuid().ToString("N") + ".part");
+            using (var sourceStop = CancellationTokenSource.CreateLinkedTokenSource(stop))
+            {
+                sourceStop.CancelAfter(TimeSpan.FromMinutes(4));
+                try
+                {
+                    using (var media = await site.OpenMedia(post.Media, post.Address, sourceStop.Token))
+                    using (var source = await media.Content.ReadAsStreamAsync())
+                    using (var transfer = new FileTransfer(part))
+                    {
+                        long? size = media.Content.Headers.ContentLength;
+                        Task save = transfer.Save(source, size, local, clickedAt, download, sourceStop.Token);
+                        Task<string> send;
+                        if (File.Exists(receipt))
+                        {
+                            upload.State = TransferState.Complete;
+                            send = Task.FromResult<string>(null);
+                        }
+                        else
+                            send = Upload(bot, local, receipt, size, transfer, upload, stop);
+                        await Task.WhenAll(save, send);
+                        return await send;
+                    }
+                }
+                finally
+                {
+                    if (File.Exists(part))
+                        File.Delete(part);
+                }
+            }
+        }
+
+        private async Task<string> Upload(BotSettings bot, string local, string receipt, long? size,
+                                          FileTransfer transfer, TransferProgress upload, CancellationToken stop) =>
+            Confirm(await uploader.Send(bot, Path.GetFileName(local), size, transfer.Read, upload, stop), receipt);
+
+        private static string Confirm(string problem, string receipt)
+        {
+            if (problem == null)
+                BrowserStorage.Atomic(receipt, Encoding.UTF8.GetBytes(DateTime.UtcNow.ToString("O")));
+            return problem;
         }
 
         private static string Find(string folder, string identity, string extension)

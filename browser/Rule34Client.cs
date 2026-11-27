@@ -12,7 +12,6 @@ namespace ArchiveBrowser
         public long Id { get; set; }
         public string Address { get; set; }
         public string Media { get; set; }
-        public string Date { get; set; }
     }
 
     // The web view opens the site itself. This client only saves the selected file.
@@ -34,7 +33,7 @@ namespace ArchiveBrowser
         public static string SearchUrl(string tags) =>
             BrowserPolicy.Home + "&tags=" + Uri.EscapeDataString(tags ?? "");
 
-        public async Task Download(string address, string referer, string target, CancellationToken stop)
+        public async Task<HttpResponseMessage> OpenMedia(string address, string referer, CancellationToken stop)
         {
             Uri current = new Uri(address);
             for (int i = 0; i <= 4; i++)
@@ -45,7 +44,8 @@ namespace ArchiveBrowser
                 {
                     if (BrowserPolicy.CanNavigate(referer))
                         request.Headers.Referrer = new Uri(referer);
-                    using (HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stop))
+                    HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stop);
+                    try
                     {
                         if ((int)response.StatusCode >= 300 && (int)response.StatusCode < 400 && response.Headers.Location != null)
                         {
@@ -58,13 +58,15 @@ namespace ArchiveBrowser
                         string mime = response.Content.Headers.ContentType?.MediaType ?? "";
                         if (mime.StartsWith("text/", StringComparison.OrdinalIgnoreCase) || mime == "application/json")
                             throw new InvalidDataException("Источник вернул страницу вместо медиафайла.");
-                        using (Stream incoming = await response.Content.ReadAsStreamAsync())
-                        using (var file = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                                                        128 * 1024, useAsync: true))
-                            await incoming.CopyToAsync(file, 128 * 1024, stop);
-                        if (new FileInfo(target).Length == 0)
+                        if (response.Content.Headers.ContentLength == 0)
                             throw new InvalidDataException("Источник вернул пустой файл.");
-                        return;
+                        HttpResponseMessage media = response;
+                        response = null;
+                        return media;
+                    }
+                    finally
+                    {
+                        response?.Dispose();
                     }
                 }
             }

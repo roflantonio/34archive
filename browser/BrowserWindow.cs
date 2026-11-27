@@ -34,8 +34,7 @@ namespace ArchiveBrowser
               .find(link => /original image/i.test(link.textContent));
             const file = video?.currentSrc || video?.querySelector('source')?.src ||
               video?.src || original?.href || image?.src || '';
-            const date = document.body?.innerText.match(/\b(?:Posted|Date)\s*:\s*(\d{4}-\d{2}-\d{2})/);
-            return {Media: file, Date: date ? date[1] : ''};
+            return {Media: file};
         })()";
 
         private readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Background };
@@ -44,6 +43,10 @@ namespace ArchiveBrowser
         private readonly TextBox address = new TextBox { Dock = DockStyle.Fill };
         private readonly TextBox tags = new TextBox { Width = 150 };
         private readonly Label status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        private readonly RowStyle transferRow = new RowStyle(SizeType.Absolute, 0);
+        private readonly TransferMeter diskMeter = new TransferMeter("На ПК");
+        private readonly TransferMeter telegramMeter = new TransferMeter("Telegram");
+        private readonly System.Windows.Forms.Timer transferTimer = new System.Windows.Forms.Timer { Interval = 150 };
         private readonly BrowserStorage storage;
         private readonly WorkspaceData workspace;
         private readonly Rule34Client mediaClient = new Rule34Client();
@@ -78,6 +81,7 @@ namespace ArchiveBrowser
             collection = new Collection(archive, mediaClient, botClient);
             EnsureTab();
             Text = "34archive — браузер";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             ClientSize = new Size(1160, 800);
             MinimumSize = parent == IntPtr.Zero ? new Size(780, 560) : Size.Empty;
             BackColor = Background;
@@ -90,6 +94,7 @@ namespace ArchiveBrowser
                 ShowInTaskbar = false;
             }
             BuildLayout();
+            transferTimer.Tick += (_, __) => UpdateTransfers();
             ShowWorkspace();
             Shown += async (_, __) => await Initialize();
         }
@@ -119,12 +124,13 @@ namespace ArchiveBrowser
 
         private void BuildLayout()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7 };
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(transferRow);
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -204,9 +210,19 @@ namespace ArchiveBrowser
             actions.Controls.Add(Button("Нету в ТГК", (_, __) => OpenAlbum()));
             root.Controls.Add(actions, 0, 3);
             root.Controls.Add(web, 0, 4);
+            var transfers = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty,
+                BackColor = PanelColor, Padding = new Padding(7, 1, 7, 2), Visible = false
+            };
+            transfers.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            transfers.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            transfers.Controls.Add(diskMeter, 0, 0);
+            transfers.Controls.Add(telegramMeter, 1, 0);
+            root.Controls.Add(transfers, 0, 5);
             status.Padding = new Padding(7, 1, 0, 0);
             status.ForeColor = Color.FromArgb(48, 76, 54);
-            root.Controls.Add(status, 0, 5);
+            root.Controls.Add(status, 0, 6);
             Controls.Add(root);
         }
 
@@ -589,6 +605,9 @@ namespace ArchiveBrowser
         {
             if (collecting || Core == null || !BrowserPolicy.CanNavigate(Core.Source))
                 return;
+            DateTimeOffset clickedAt = DateTimeOffset.Now;
+            var download = new TransferProgress();
+            var upload = new TransferProgress();
             collecting = true;
             collect.Enabled = false;
             try
@@ -605,7 +624,9 @@ namespace ArchiveBrowser
                 post.Address = current;
                 post.Id = BrowserPolicy.PostId(current);
                 TabData tab = Tab;
-                string result = await collection.Add(post, storage.ReadBot(), Status, shutdown.Token);
+                ShowTransfers(download, upload);
+                Status("Добавление в коллекцию…");
+                string result = await collection.Add(post, storage.ReadBot(), clickedAt, download, upload, shutdown.Token);
                 if (closing)
                     return;
                 if (post.Id > 0 && !workspace.Saved.Contains(post.Id))
@@ -620,17 +641,39 @@ namespace ArchiveBrowser
                 error is UnauthorizedAccessException || error is ArgumentException || error is InvalidOperationException ||
                 error is System.Runtime.InteropServices.COMException)
             {
+                if (download.State == TransferState.Waiting)
+                    download.State = TransferState.Failed;
+                if (upload.State == TransferState.Waiting)
+                    upload.State = TransferState.Skipped;
                 if (!closing)
                     Status("Файл не удалось сохранить. " + error.Message);
             }
             finally
             {
+                transferTimer.Stop();
+                UpdateTransfers();
                 collecting = false;
                 if (closing)
                     Close();
                 else
                     collect.Enabled = true;
             }
+        }
+
+        private void ShowTransfers(TransferProgress download, TransferProgress upload)
+        {
+            diskMeter.Progress = download;
+            telegramMeter.Progress = upload;
+            diskMeter.Parent.Visible = true;
+            transferRow.Height = 43;
+            UpdateTransfers();
+            transferTimer.Start();
+        }
+
+        private void UpdateTransfers()
+        {
+            diskMeter.UpdateProgress();
+            telegramMeter.UpdateProgress();
         }
 
         private void Settings()
@@ -686,9 +729,65 @@ namespace ArchiveBrowser
             closing = true;
             docking?.Dispose();
             shutdown.Cancel();
+            transferTimer.Dispose();
             mediaClient.Dispose();
             botClient.Dispose();
             base.OnFormClosed(e);
+        }
+    }
+
+    internal sealed class TransferMeter : TableLayoutPanel
+    {
+        private readonly string destination;
+        private readonly Label caption = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
+        private readonly ProgressBar bar = new ProgressBar { Dock = DockStyle.Fill, MarqueeAnimationSpeed = 40 };
+        public TransferProgress Progress { get; set; }
+
+        public TransferMeter(string destination)
+        {
+            this.destination = destination;
+            Dock = DockStyle.Fill;
+            ColumnCount = 1;
+            RowCount = 2;
+            Margin = new Padding(0, 0, 7, 0);
+            RowStyles.Add(new RowStyle(SizeType.Absolute, 21));
+            RowStyles.Add(new RowStyle(SizeType.Absolute, 16));
+            caption.Margin = Padding.Empty;
+            bar.Margin = Padding.Empty;
+            bar.AccessibleName = destination;
+            Controls.Add(caption, 0, 0);
+            Controls.Add(bar, 0, 1);
+        }
+
+        public void UpdateProgress()
+        {
+            if (Progress == null)
+                return;
+            TransferState state = Progress.State;
+            long total = Progress.Total;
+            long bytes = Progress.Bytes;
+            ProgressBarStyle style = state == TransferState.Running && total < 0
+                ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
+            if (bar.Style != style)
+                bar.Style = style;
+            int percent = state == TransferState.Complete ? 100 :
+                total > 0 ? (int)Math.Min(100, 100.0 * bytes / total) : 0;
+            if (style != ProgressBarStyle.Marquee && bar.Value != percent)
+                bar.Value = percent;
+
+            string detail = state switch
+            {
+                TransferState.Complete => "Готово",
+                TransferState.Skipped => "Пропущено",
+                TransferState.Failed => "Ошибка",
+                TransferState.Waiting => "Подготовка…",
+                _ when total < 0 => bytes < 1048576 ? $"{bytes / 1024.0:0.#} КиБ" : $"{bytes / 1048576.0:0.#} МиБ",
+                _ when percent == 100 => "100 % · Завершение…",
+                _ => $"{percent} %"
+            };
+            string label = destination + " · " + detail;
+            if (caption.Text != label)
+                caption.Text = label;
         }
     }
 

@@ -83,7 +83,7 @@ jobs:
             throw "34archive embedded player test failed"
           }
       - name: Package the application
-        run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name 34archive app.py
+        run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name 34archive --icon assets/34archive.ico --add-data "assets/34archive.ico:assets" app.py
       - name: Test the packaged application
         timeout-minutes: 3
         shell: pwsh

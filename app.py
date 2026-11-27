@@ -35,6 +35,7 @@ from storage import (
 
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "34archive"
 CONFIG = DATA / "settings.json"
+APP_ICON = Path(__file__).resolve().parent / "assets" / "34archive.ico"
 PLAYABLE = {
     ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".wmv", ".3gp",
     ".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".wma",
@@ -210,11 +211,11 @@ class App:
     def build_header(self):
         header = tk.Frame(self.window, bg=HEADER, padx=20, pady=11)
         header.pack(fill="x")
-        logo = tk.Canvas(header, width=42, height=39, bg=HEADER, bd=0, highlightthickness=0)
-        logo.pack(side="left", padx=(0, 10))
-        logo.create_rectangle(3, 7, 38, 32, fill=FOCUS, outline=ACCENT, width=2)
-        logo.create_line(3, 13, 38, 13, fill=ACCENT, width=2)
-        logo.create_polygon(16, 17, 16, 28, 28, 22.5, fill=ACCENT, outline="")
+        with Image.open(APP_ICON) as icon:
+            small_icon = ImageTk.PhotoImage(icon.ico.getimage((16, 16)), master=self.window)
+            self.brand_icon = ImageTk.PhotoImage(icon.ico.getimage((32, 32)), master=self.window)
+        self.window.iconphoto(True, self.brand_icon, small_icon)
+        tk.Label(header, image=self.brand_icon, bg=HEADER, bd=0).pack(side="left", padx=(0, 10))
         tk.Label(header, text="34archive", bg=HEADER, fg=INK, font=(FONT, 20, "bold")).pack(side="left")
         tk.Frame(header, width=1, height=31, bg=OUTLINE).pack(side="left", padx=21)
         tk.Label(header, textvariable=self.page_title, bg=HEADER, fg=ACCENT, font=(FONT, 17),
