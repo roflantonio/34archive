@@ -30,7 +30,7 @@ from appearance import (
 )
 from storage import (
     FILES_EXPORT_SUFFIX, INDEX, archive_lock, atomic_text, channel_folders, purge_files, put_in_trash, refresh_indexes,
-    restore_files, trash_entries,
+    register_media, removed_media, restore_files, save_removed_media, trash_entries,
 )
 
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "34archive"
@@ -286,11 +286,7 @@ class App:
         return self.gallery.focus_card(0)
 
     def gallery_tab(self, page):
-        self.gallery = media_library.Gallery(
-            page, self.button, self.refresh_gallery, lambda: self.show_page("import"),
-            self.open_media, lambda item: self.comics.choose_for_image(item),
-            lambda: self.search.set(""), self.sounds,
-        )
+        self.gallery = media_library.Gallery(page, self)
 
     def comics_tab(self, page):
         self.comics = ComicsView(page, self)
@@ -380,11 +376,116 @@ class App:
         self.gallery_dirty = False
         self.gallery_root = root
 
-        def done(items):
-            self.gallery.set_media(items)
+        def run():
+            return media_library.collect_media(root, self.check), bool(removed_media(root))
+
+        def done(result):
+            items, cleared = result
+            self.gallery.set_media(items, cleared=cleared)
             self.status.set("Медиатека обновлена")
 
-        self.start("Чтение медиатеки…", lambda: media_library.collect_media(root, self.check), done)
+        self.start("Чтение медиатеки…", run, done)
+
+    def trash_media(self, item):
+        if self.busy:
+            self.status.set("Дождитесь завершения текущей операции.")
+            return "break"
+        try:
+            root = self.root()
+            if root != self.gallery_root or not item.path.is_relative_to(root) or item not in self.gallery.items:
+                raise ValueError("Папка архива изменилась. Обновите медиатеку.")
+            candidate = duplicates.File.read(item.path)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Медиатека", explain(error), parent=self.window)
+            return "break"
+        if not messagebox.askyesno(
+            "В корзину", f"Переместить «{item.name}» в корзину архива?", parent=self.window, default="no",
+        ):
+            return "break"
+
+        def run():
+            with archive_lock(root):
+                self.check()
+                if not candidate.unchanged() or not candidate.path.is_file():
+                    raise ValueError("Файл изменился. Обновите медиатеку.")
+                moved, failures = put_in_trash(root, (candidate.path,))
+                failures.extend(refresh_indexes(root / path.parts[0] for path in moved))
+                return root, moved, failures
+
+        self.start("Перемещение в корзину…", run, self.trashed)
+        return "break"
+
+    def clear_library(self):
+        if self.busy or not self.gallery.items:
+            return
+        try:
+            root = self.root()
+            if root != self.gallery_root:
+                raise ValueError("Папка архива изменилась. Обновите медиатеку.")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Медиатека", explain(error), parent=self.window)
+            return
+        if not messagebox.askyesno(
+            "Очистить медиатеку",
+            "Убрать все файлы из медиатеки? Файлы останутся в папке архива. Их можно будет загрузить заново.",
+            parent=self.window, default="no",
+        ):
+            return
+
+        def run():
+            with archive_lock(root):
+                removed = removed_media(root)
+                for path in duplicates.media_paths(root, include_removed=True):
+                    self.check()
+                    removed.add(path.relative_to(root).as_posix())
+                self.check()
+                save_removed_media(root, removed)
+
+        def done(_):
+            if root == self.gallery_root:
+                self.gallery.set_media([], cleared=True)
+                self.gallery.reset_filters()
+            self.invalidate_duplicate_results(root)
+            self.status.set("Медиатека очищена")
+
+        self.start("Очистка медиатеки…", run, done)
+
+    def add_archive_files(self):
+        if self.busy:
+            return
+        try:
+            root = self.root()
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Медиатека", explain(error), parent=self.window)
+            return
+        selected = filedialog.askopenfilenames(
+            parent=self.window, initialdir=str(root), title="Выберите файлы из папки архива",
+        )
+        if not selected:
+            return
+        requested = set(map(Path, selected))
+
+        def run():
+            with archive_lock(root):
+                available = []
+                for path in duplicates.media_paths(root, include_removed=True):
+                    self.check()
+                    if path in requested:
+                        available.append(path)
+                        if len(available) == len(requested):
+                            break
+                if len(available) != len(requested):
+                    raise ValueError("Выберите изображения, GIF или видео из папок канала в текущем архиве.")
+                self.check()
+                with register_media(root) as register:
+                    register(available)
+                return len(available)
+
+        def done(count):
+            self.gallery_dirty = True
+            self.status.set(f"Файлов добавлено в медиатеку · {count}")
+
+        self.start("Добавление файлов в медиатеку…", run, done)
 
     def open_media(self, item):
         try:
@@ -1109,12 +1210,20 @@ class App:
 
     def trashed(self, result):
         root, moved, failures = result
-        self.gallery_dirty = True
-        self.scanned((root, [], [], 0))
-        self.summary.set("Запустите поиск ещё раз, чтобы обновить результаты.")
-        self.status.set(f"В корзину перемещено файлов · {len(moved)}")
+        if moved:
+            if self.gallery_root == root:
+                self.gallery.remove_paths({root / path for path in moved})
+            if self.active_page == "comics" and self.comics.root == root:
+                self.comics.refresh()
+            self.invalidate_duplicate_results(root)
+        self.status.set(f"В корзину перемещено файлов · {len(moved)}" if moved else "Файлы не удалось переместить")
         self.display_trash((root, trash_entries(root)))
         self.show_failures(failures)
+
+    def invalidate_duplicate_results(self, root):
+        if self.result_root == root:
+            self.scanned((root, [], [], 0))
+            self.summary.set("Запустите поиск ещё раз, чтобы обновить результаты.")
 
     def load_trash(self):
         try:
@@ -1170,6 +1279,8 @@ class App:
         def done(result):
             remaining, changed, failures = result
             self.gallery_dirty = True
+            if not permanent and changed and self.active_page == "comics" and self.comics.root == root:
+                self.comics.refresh()
             self.display_trash(remaining)
             verb = "Удалено" if permanent else "Восстановлено"
             self.status.set(f"{verb} файлов · {len(changed)}")

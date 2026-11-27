@@ -11,7 +11,7 @@ from pathlib import Path, PureWindowsPath
 
 from storage import (
     FILES_EXPORT_SUFFIX, IMPORTED_CHANNEL_SUFFIX, contained, export_index, is_export_thumbnail,
-    open_database, safe_name, save_setting,
+    open_database, register_media, safe_name, save_setting,
 )
 
 MEDIA_FIELDS = (
@@ -204,7 +204,9 @@ def import_post(folder, source_root, db, post, report, check):
          json.dumps(list(files.values()), ensure_ascii=False), details, None),
     )
     db.commit()
-    return copied, bool(skipped)
+    loaded = (folder / files[str(index)] for index, (field, _, _) in enumerate(MEDIA_FIELDS, 1)
+              if field in post and str(index) in files)
+    return copied, bool(skipped), loaded
 
 
 def import_channel(source, root, report, check):
@@ -217,7 +219,7 @@ def import_channel(source, root, report, check):
     folder.mkdir(parents=True, exist_ok=True)
     posts = files = skipped_posts = 0
     messages = data["messages"]
-    with closing(open_database(folder)) as db:
+    with closing(open_database(folder)) as db, register_media(root) as register:
         name = data.get("name")
         save_setting(db, "title", name if isinstance(name, str) and name else f"Канал {channel_id}")
         save_setting(db, "channel_id", channel_id)
@@ -227,7 +229,8 @@ def import_channel(source, root, report, check):
                 check()
                 if not isinstance(post, dict) or not positive_id(post.get("id")):
                     raise ValueError(f"Некорректная публикация в result.json (запись {index}).")
-                copied, skipped = import_post(folder, source.parent, db, post, report, check)
+                copied, skipped, loaded = import_post(folder, source.parent, db, post, report, check)
+                register(loaded)
                 posts += 1
                 files += copied
                 skipped_posts += skipped
@@ -296,7 +299,7 @@ def import_export_files(source, root, report, check):
     folder = contained(root, f"Канал {digest}{FILES_EXPORT_SUFFIX}")
     folder.mkdir(parents=True, exist_ok=True)
     copied = 0
-    with closing(open_database(folder)) as db:
+    with closing(open_database(folder)) as db, register_media(root) as register:
         db.execute("""CREATE TABLE IF NOT EXISTS imported_files (
             original TEXT PRIMARY KEY,
             target TEXT UNIQUE NOT NULL,
@@ -306,14 +309,15 @@ def import_export_files(source, root, report, check):
             check()
             original = file.relative_to(source).as_posix()
             relative, complete = reserve_file(db, folder, original, category, file)
+            target = contained(folder, relative)
             if not complete:
-                target = contained(folder, relative)
                 target.parent.mkdir(exist_ok=True)
                 if not target.is_file():
                     copy_attachment(file, target, report, check)
                     copied += 1
                 db.execute("UPDATE imported_files SET complete = 1 WHERE original = ?", (original,))
                 db.commit()
+            register((target,))
             if index % 25 == 0 or index == len(media):
                 report(f"Импорт файлов · {index} / {len(media)}", index, len(media))
     return folder, len(media), copied

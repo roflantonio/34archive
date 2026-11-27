@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from storage import LIBRARY_FOLDERS, channel_folders, is_export_thumbnail, put_in_trash, refresh_indexes
+from storage import LIBRARY_FOLDERS, channel_folders, is_export_thumbnail, put_in_trash, refresh_indexes, removed_media
 
 STILL_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".gif"}
 DISTANCE = 6
@@ -37,7 +37,8 @@ class Group:
     files: tuple[File, ...]
 
 
-def media_paths(root):
+def media_paths(root, include_removed=False):
+    removed = set() if include_removed else removed_media(root)
     for folder in channel_folders(root):
         for name in LIBRARY_FOLDERS:
             category = folder / name
@@ -46,6 +47,7 @@ def media_paths(root):
             for path in category.iterdir():
                 if (
                     not path.name.startswith(".")
+                    and (not removed or path.relative_to(root).as_posix() not in removed)
                     and not is_export_thumbnail(folder, path)
                     and path.is_file()
                     and path.resolve() == path

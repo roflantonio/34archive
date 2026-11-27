@@ -5,12 +5,45 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from media_library import NO_DATE, collect_media, date_in_name
+from duplicates import media_paths
+from media_library import CARD_GAP, NO_DATE, collect_media, date_in_name, shelf_layout
 from picture_viewer import AUTO, FRAMED, WHOLE, fitted_size, uses_frame, viewport_size
-from storage import open_database
+from storage import open_database, register_media, removed_media, save_removed_media
 
 
 class MediaLibraryTests(unittest.TestCase):
+    def test_larger_viewport_displays_more_complete_rows_and_columns(self):
+        small = shelf_layout(680, 414)
+        large = shelf_layout(1600, 820)
+        self.assertGreater(large[0], small[0])
+        self.assertGreater(large[2], small[2])
+        for width, height in ((680, 414), (680, 800), (1600, 820), (3500, 1800)):
+            columns, (card_width, card_height), count = shelf_layout(width, height)
+            self.assertLessEqual(columns * (card_width + CARD_GAP) + CARD_GAP, width)
+            self.assertEqual(count % columns, 0)
+            self.assertLessEqual(count // columns * (card_height + CARD_GAP) + CARD_GAP, height)
+
+    def test_cleared_files_stay_on_disk_and_can_be_added_individually(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            folder = root / "Канал Тест" / "Изображения"
+            folder.mkdir(parents=True)
+            first, second, new = (folder / name for name in ("a.jpg", "b.jpg", "new.jpg"))
+            first.write_bytes(b"first")
+            second.write_bytes(b"second")
+            save_removed_media(root, {path.relative_to(root).as_posix() for path in (first, second)})
+            self.assertEqual(collect_media(root, lambda: None), [])
+            self.assertEqual(set(media_paths(root, include_removed=True)), {first, second})
+            self.assertEqual(list(media_paths(root)), [])
+            self.assertEqual(first.read_bytes(), b"first")
+            self.assertEqual(second.read_bytes(), b"second")
+            new.write_bytes(b"new")
+            self.assertEqual([item.path for item in collect_media(root, lambda: None)], [new])
+            with register_media(root) as register:
+                register((first,))
+            self.assertEqual({item.path for item in collect_media(root, lambda: None)}, {first, new})
+            self.assertEqual(removed_media(root), {second.relative_to(root).as_posix()})
+
     def test_dates_in_telegram_filenames(self):
         self.assertEqual(date_in_name("00001234_2_video_2@19-01-2026_04-43-49.mp4"),
                          datetime(2026, 1, 19, 4, 43, 49))

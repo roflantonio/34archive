@@ -5,8 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from desktop_import import import_channel, import_export_files, source_file
-from duplicates import scan
-from storage import INDEX, open_database, put_in_trash, refresh_indexes
+from duplicates import media_paths, scan
+from storage import INDEX, open_database, put_in_trash, refresh_indexes, removed_media, save_removed_media
 
 
 def do_nothing(*_args):
@@ -41,6 +41,25 @@ class DesktopImportTests(unittest.TestCase):
 
     def run_import(self, check=do_nothing):
         return import_channel(self.source, self.root, do_nothing, check)
+
+    def test_import_registers_its_attachments_again_after_clearing(self):
+        self.media("photos/первый.jpg", b"first")
+        self.media("photos/второй.jpg", b"second")
+        first_post = {"id": 1, "photo": "photos/первый.jpg"}
+        self.write_export([first_post, {"id": 2, "photo": "photos/второй.jpg"}])
+        folder, *_ = self.run_import()
+        raw, *_ = import_export_files(self.export, self.root, do_nothing, do_nothing)
+        all_files = set(media_paths(self.root))
+        self.assertEqual(len(all_files), 4)
+        save_removed_media(self.root, {path.relative_to(self.root).as_posix() for path in all_files})
+        self.write_export([first_post])
+        self.assertEqual(self.run_import()[2], 0)
+        self.assertEqual(list(media_paths(self.root)), [folder / "Изображения" / "00000001_1_первый.jpg"])
+        self.assertEqual(import_export_files(self.export, self.root, do_nothing, do_nothing)[2], 0)
+        visible = set(media_paths(self.root))
+        self.assertEqual(len(visible), 3)
+        self.assertTrue(all(path in visible for path in all_files if path.is_relative_to(raw)))
+        self.assertEqual(len(removed_media(self.root)), 1)
 
     def test_import_categories_text_and_missing_files(self):
         self.media("photos/пейзаж.jpg", b"photo")

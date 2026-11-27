@@ -17,6 +17,7 @@ CATEGORIES = (
 LIBRARY_TYPES = ("Изображения", "GIF", "Видео")
 LIBRARY_FOLDERS = (*LIBRARY_TYPES, "Видеокружки")
 TRASH = ".34archive-trash"
+REMOVED_MEDIA = ".34archive-removed-media.json"
 INDEX = "Публикации.html"
 IMPORTED_CHANNEL_SUFFIX = " (экспорт)"
 FILES_EXPORT_SUFFIX = " (файлы экспорта)"
@@ -93,6 +94,46 @@ def atomic_text(path, content):
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(content, encoding="utf-8")
     temporary.replace(path)
+
+
+def removed_media(root):
+    try:
+        items = json.loads(contained(root, REMOVED_MEDIA).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    if not isinstance(items, list) or any(not isinstance(item, str) for item in items):
+        raise ValueError("Не удалось прочитать состояние медиатеки.")
+    return set(items)
+
+
+def save_removed_media(root, paths):
+    state = contained(root, REMOVED_MEDIA)
+    if paths:
+        atomic_text(state, json.dumps(sorted(paths), ensure_ascii=False))
+    else:
+        state.unlink(missing_ok=True)
+
+
+@contextmanager
+def register_media(root):
+    """Add files back to the catalogue when the user explicitly loads them."""
+    removed = removed_media(root)
+    remaining = removed.copy()
+
+    def add(paths):
+        if not remaining:
+            return
+        for path in paths:
+            if path.is_relative_to(root):
+                key = path.relative_to(root).as_posix()
+                if key in remaining and path.is_file():
+                    remaining.remove(key)
+
+    try:
+        yield add
+    finally:
+        if remaining != removed:
+            save_removed_media(root, remaining)
 
 
 def open_database(folder):

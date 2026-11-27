@@ -24,7 +24,8 @@ class ComicsView:
         bar.pack(fill="x", pady=(0, 12))
         app.button(bar, "Создать комикс", self.create, accent=True).pack(side="left")
         app.button(bar, "Добавить страницы…", self.add_from_disk).pack(side="left", padx=8)
-        app.button(bar, "Читать", self.read).pack(side="right")
+        app.button(bar, "Удалить комикс…", self.delete_comic).pack(side="right")
+        app.button(bar, "Читать", self.read).pack(side="right", padx=8)
 
         panes = ttk.Panedwindow(page, orient="horizontal")
         panes.pack(fill="both", expand=True)
@@ -38,6 +39,7 @@ class ComicsView:
         self.catalog.column("count", anchor="center", width=70, stretch=False)
         self.tree_in(library, self.catalog)
         self.catalog.bind("<<TreeviewSelect>>", self.select)
+        self.catalog.bind("<Delete>", self.delete_comic)
 
         ttk.Label(editor, textvariable=self.title, style="PanelTitle.TLabel").pack(anchor="w", pady=(0, 10))
         list_frame = ttk.Frame(editor)
@@ -132,6 +134,29 @@ class ComicsView:
         )
         if sources:
             self.add(comic.id, tuple(map(Path, sources)))
+
+    def delete_comic(self, _=None):
+        comic = self.selected()
+        if comic is None or self.app.busy:
+            return "break"
+        try:
+            root = self.app.root()
+            if root != self.root:
+                raise ValueError("Папка архива изменилась. Обновите список комиксов.")
+            if not messagebox.askyesno(
+                "Удалить комикс", f"Удалить «{comic.name}»? Изображения останутся в архиве.",
+                parent=self.page, default="no",
+            ):
+                return "break"
+            with archive_lock(root):
+                records = comics.load(root)
+                records.remove(self.find(records, comic.id))
+                comics.save(root, records)
+            self.refresh()
+            self.app.status.set(f"Комикс «{comic.name}» удалён")
+        except (OSError, ValueError, RuntimeError) as error:
+            self.report_error(error)
+        return "break"
 
     def choose_for_image(self, item):
         if self.app.busy:

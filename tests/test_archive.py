@@ -12,7 +12,8 @@ from telethon import types
 import duplicates
 import telegram_archive as telegram
 from storage import (
-    INDEX, open_database, purge_files, put_in_trash, restore_files, setting, trash_entries,
+    INDEX, open_database, purge_files, put_in_trash, removed_media, restore_files, save_removed_media,
+    setting, trash_entries,
 )
 
 
@@ -97,6 +98,10 @@ class TelegramTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(setting(db, "last_id", "0"), "3")
                 self.assertEqual(db.execute("SELECT count(*) FROM posts").fetchone()[0], 3)
             media_path = next((folder / "GIF").iterdir())
+            self.assertEqual(media_path.read_bytes(), b"data")
+            save_removed_media(root, {media_path.relative_to(root).as_posix()})
+            await telegram.download(client, channel, root, do_nothing, do_nothing)
+            self.assertEqual(removed_media(root), set())
             self.assertEqual(media_path.read_bytes(), b"data")
             put_in_trash(root, [media_path])
             await telegram.download(client, channel, root, do_nothing, do_nothing)

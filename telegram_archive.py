@@ -12,7 +12,7 @@ from telethon import TelegramClient, errors, functions, types, utils
 from telethon.tl.custom.file import File
 
 from storage import (
-    archive_lock, contained, export_index, open_database, safe_name, save_setting, setting,
+    archive_lock, contained, export_index, open_database, register_media, safe_name, save_setting, setting,
 )
 
 PUBLIC_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{2,31}")
@@ -288,4 +288,7 @@ async def download(client, channel, root, report, check):
             report("Обновление списка публикаций…", 0, 0)
             export_index(folder, db)
         failures = db.execute("SELECT count(*) FROM posts WHERE error IS NOT NULL").fetchone()[0]
+        with register_media(root) as register:
+            register(folder / relative for (paths,) in db.execute("SELECT files FROM posts")
+                     for relative in json.loads(paths))
     return folder, posts, files, failures

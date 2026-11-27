@@ -22,7 +22,7 @@ from media_tools import video_poster
 from picture_viewer import PictureViewer
 from storage import FILES_EXPORT_SUFFIX, LIBRARY_TYPES, channel_folders
 
-PAGE_SIZE = 12
+CARD_GAP = 12
 ALL_CATEGORIES = "Всё"
 ALL_DATES = "Все даты"
 NO_DATE = "Без даты"
@@ -169,21 +169,27 @@ def shelf_background():
     return Image.frombytes("RGB", (width, height), bytes(channel for pixel in pixels for channel in pixel))
 
 
+def shelf_layout(width, height):
+    columns = max(1, (width - CARD_GAP) // (196 + CARD_GAP))
+    card_width = max(1, (width - CARD_GAP * (columns + 1)) // columns)
+    card_height = min(235, max(145, round(card_width * 0.77)))
+    rows = max(1, (height - CARD_GAP) // (card_height + CARD_GAP))
+    return columns, (card_width, card_height), columns * rows
+
+
 class Gallery:
-    def __init__(self, page, button, refresh, go_import, open_file, add_to_comic, clear_search, sounds):
+    def __init__(self, page, app):
         self.page = page
-        self.open_file = open_file
-        self.add_to_comic = add_to_comic
-        self.clear_search = clear_search
-        self.sounds = sounds
+        self.app = app
+        self.sounds = app.sounds
         self.items = []
         self.filtered = []
         self.photos = []
+        self.cleared = False
         self.page_index = 0
         self.query = ()
         self.width = 900
-        self.columns = 4
-        self.card_size = (206, 178)
+        self.columns, self.card_size, self.page_size = shelf_layout(self.width, 580)
         self.cards = []
         self.queued = {}
         self.cache = OrderedDict()
@@ -196,6 +202,8 @@ class Gallery:
         self.counter = tk.StringVar()
         self.preview_timer = self.page.after(36, self.read_previews)
         self.resize_timer = None
+        self.file_menu = tk.Menu(page, tearoff=False, bg=SIDEBAR, fg=INK, activebackground=OUTLINE)
+        self.file_menu.add_command(label="В корзину…")
 
         categories = ttk.Frame(page)
         categories.pack(fill="x", pady=(0, 9))
@@ -204,7 +212,7 @@ class Gallery:
             tab = ttk.Button(categories, text=name, command=lambda choice=name: self.select_type(choice))
             tab.pack(side="left", padx=(0, 7))
             self.type_buttons[name] = tab
-        button(categories, "Обновить", refresh).pack(side="right")
+        app.button(categories, "Обновить", app.refresh_gallery).pack(side="right")
 
         controls = ttk.Frame(page)
         controls.pack(fill="x", pady=(0, 12))
@@ -242,10 +250,12 @@ class Gallery:
         self.empty_help.pack()
         self.empty_action = ttk.Button(self.empty, style="Accent.TButton")
         self.empty_action.pack(pady=(10, 20))
-        self.go_import = go_import
 
         footer = ttk.Frame(page)
         footer.pack(fill="x", pady=(10, 0))
+        app.button(footer, "Очистить медиатеку…", app.clear_library).pack(side="left")
+        ttk.Button(footer, text="Добавить из архива…", style="Compact.TButton",
+                   command=app.add_archive_files).pack(side="left", padx=6)
         self.next_page = ttk.Button(footer, text="Следующая ›", command=lambda: self.change_page(1))
         self.next_page.pack(side="right")
         ttk.Label(footer, textvariable=self.counter, width=10, anchor="center").pack(side="right")
@@ -267,9 +277,11 @@ class Gallery:
         self.scrollbar.set(first, last)
         self.canvas.coords(self.backdrop_id, self.canvas.canvasx(0), self.canvas.canvasy(0))
 
-    def set_media(self, items):
+    def set_media(self, items, *, cleared=False, preserve_page=False):
         self.items = items
-        self.cache.clear()
+        self.cleared = cleared
+        if not preserve_page:
+            self.cache.clear()
         albums = {item.album for item in items if item.album is not None}
         if albums:
             choices = (*BROWSER_ALBUMS.values(), RECOVERED_ALBUM)
@@ -279,10 +291,17 @@ class Gallery:
             self.album_box.pack_forget()
         if self.album.get() not in albums:
             self.album.set(ALL_ALBUMS)
-        self.filter_changed()
+        self.filter_changed(preserve_page=preserve_page)
+
+    def remove_paths(self, paths):
+        items = [item for item in self.items if item.path not in paths]
+        for key in tuple(self.cache):
+            if key[0] in paths:
+                self.cache.pop(key)
+        self.set_media(items, cleared=self.cleared, preserve_page=True)
 
     def reset_filters(self):
-        self.clear_search()
+        self.app.search.set("")
         self.query = ()
         self.category.set(ALL_CATEGORIES)
         self.date.set(ALL_DATES)
@@ -300,7 +319,7 @@ class Gallery:
             self.query = query
             self.filter_changed()
 
-    def filter_changed(self, _=None):
+    def filter_changed(self, _=None, *, preserve_page=False):
         category = self.category.get()
         for name, button in self.type_buttons.items():
             button.configure(style="Accent.TButton" if category == name else "TButton")
@@ -319,7 +338,7 @@ class Gallery:
         self.filtered = items if selected == ALL_DATES else [item for item in items if item.day == selected]
         self.photos = [item for item in self.filtered if item.is_photo]
         self.slideshow.state(["!disabled"] if self.photos else ["disabled"])
-        self.page_index = 0
+        self.page_index = min(self.page_index, max(0, (len(self.filtered) - 1) // self.page_size)) if preserve_page else 0
         self.render()
 
     def resize(self, event):
@@ -333,19 +352,19 @@ class Gallery:
             self.backdrop.resize((max(width, 1), max(height, 1)), Image.Resampling.BILINEAR), master=self.canvas,
         )
         self.canvas.itemconfigure(self.backdrop_id, image=self.backdrop_image)
-        if width != self.width:
-            self.width = width
-            self.columns = max(2, min(6, (width - 20) // 221))
-            gap = 12
-            card_width = max(1, (width - gap * (self.columns + 1)) // self.columns)
-            self.card_size = card_width, min(280, max(146, round(card_width * 0.85)))
+        layout = shelf_layout(max(1, width - 2), max(1, height - 2))
+        self.width = width
+        if layout != (self.columns, self.card_size, self.page_size):
+            anchor = self.page_index * self.page_size + (self.focused_card_index() or 0)
+            self.columns, self.card_size, self.page_size = layout
+            self.page_index = min(anchor, max(0, len(self.filtered) - 1)) // self.page_size
             self.render()
         else:
             self.update_scrollregion()
 
     def update_scrollregion(self):
         end = len(self.cards)
-        height = math.ceil(end / self.columns) * (self.card_size[1] + 12) + 12
+        height = math.ceil(end / self.columns) * (self.card_size[1] + CARD_GAP) + CARD_GAP
         self.canvas.configure(scrollregion=(0, 0, self.width, max(height, self.canvas.winfo_height())))
 
     def cancel_previews(self):
@@ -355,7 +374,7 @@ class Gallery:
 
     def change_page(self, delta, focus=False):
         target = self.page_index + delta
-        if 0 <= target < math.ceil(len(self.filtered) / PAGE_SIZE):
+        if 0 <= target < math.ceil(len(self.filtered) / self.page_size):
             self.page_index = target
             self.render()
             if focus:
@@ -364,26 +383,38 @@ class Gallery:
 
     def render(self):
         self.cancel_previews()
-        focus = self.page.focus_get()
-        focused = next((card.item_path for card in self.cards if card == focus), None)
+        focus_index = self.focused_card_index()
+        focused = self.cards[focus_index].item_path if focus_index is not None else None
         for card in self.cards:
             card.destroy()
         self.cards.clear()
         self.canvas.delete("card")
         count = len(self.filtered)
         if not count:
-            self.empty_message.configure(text="Ничего не найдено" if self.items else "Медиатека пока пуста")
-            self.empty_help.configure(text="Измените запрос или фильтры." if self.items
-                                      else "Импортируйте экспорт Telegram Desktop или выберите папку архива.")
-            self.empty_action.configure(text="Сбросить фильтры" if self.items else "Открыть импорт",
-                                        command=self.reset_filters if self.items else self.go_import)
+            if self.items:
+                title, hint, action, command = (
+                    "Ничего не найдено", "Измените запрос или фильтры.", "Сбросить фильтры", self.reset_filters,
+                )
+            elif self.cleared:
+                title, hint, action, command = (
+                    "Медиатека очищена", "Файлы можно загрузить заново из папки архива, экспорта или Telegram.",
+                    "Открыть импорт", lambda: self.app.show_page("import"),
+                )
+            else:
+                title, hint, action, command = (
+                    "Медиатека пока пуста", "Импортируйте экспорт Telegram Desktop или выберите папку архива.",
+                    "Открыть импорт", lambda: self.app.show_page("import"),
+                )
+            self.empty_message.configure(text=title)
+            self.empty_help.configure(text=hint)
+            self.empty_action.configure(text=action, command=command)
             self.empty.place(relx=0.5, rely=0.46, anchor="center")
         else:
             self.empty.place_forget()
-            start = self.page_index * PAGE_SIZE
-            for index, item in enumerate(self.filtered[start:start + PAGE_SIZE]):
+            start = self.page_index * self.page_size
+            for index, item in enumerate(self.filtered[start:start + self.page_size]):
                 self.tile(item, index)
-        page_count = math.ceil(count / PAGE_SIZE)
+        page_count = math.ceil(count / self.page_size)
         self.detail.set(f"Файлов · {count:,}".replace(",", " "))
         self.counter.set(f"{self.page_index + 1} / {page_count}" if page_count else "0 / 0")
         self.previous_page.state(["!disabled"] if self.page_index else ["disabled"])
@@ -394,6 +425,13 @@ class Gallery:
             if card.item_path == focused:
                 self.focus_card(index)
                 break
+        else:
+            if focus_index is not None and self.cards:
+                self.focus_card(min(focus_index, len(self.cards) - 1))
+
+    def focused_card_index(self):
+        focus = self.page.focus_get()
+        return next((index for index, card in enumerate(self.cards) if card == focus), None)
 
     def tile(self, item, index):
         width, height = self.card_size
@@ -401,7 +439,7 @@ class Gallery:
                          highlightthickness=0, takefocus=True, cursor="hand2")
         card.item_path = item.path
         column, row = index % self.columns, index // self.columns
-        self.canvas.create_window(12 + column * (width + 12), 12 + row * (height + 12),
+        self.canvas.create_window(CARD_GAP + column * (width + CARD_GAP), CARD_GAP + row * (height + CARD_GAP),
                                   window=card, anchor="nw", tags="card")
         self.cards.append(card)
         image_id = card.create_image(0, 0, anchor="nw")
@@ -420,10 +458,19 @@ class Gallery:
         card.create_text(12, height - 35, text=self.fit_caption(item.tile_name, width - 24),
                          fill=INK, font=self.caption_font, anchor="w")
         card.create_text(12, height - 15, text=item.day, fill=MUTED, font=(FONT, 9), anchor="w")
+        actions = tk.Frame(card, bg=STAGE)
+        card.create_window(width - 9, 9, window=actions, anchor="ne")
         if item.is_photo:
-            add = ttk.Button(card, text="+ В комикс", style="Compact.TButton", command=lambda: self.add_to_comic(item))
-            card.create_window(width - 9, 9, window=add, anchor="ne")
+            add = ttk.Button(actions, text="+ В комикс", style="Compact.TButton",
+                             command=lambda: self.app.comics.choose_for_image(item))
+            add.pack(side="left", padx=(0, 3))
             self.bind_wheel(add)
+        more = ttk.Button(actions, text="⋯", style="Compact.TButton")
+        more.configure(command=lambda: self.show_file_menu(
+            item, card, more.winfo_rootx(), more.winfo_rooty() + more.winfo_height(),
+        ))
+        more.pack(side="left")
+        self.bind_wheel(more)
         border = card.create_rectangle(1, 1, width - 2, height - 2, outline=OUTLINE, width=2)
         for event, color in (
             ("<Enter>", ACCENT), ("<Leave>", OUTLINE), ("<FocusIn>", ACCENT), ("<FocusOut>", OUTLINE),
@@ -432,6 +479,8 @@ class Gallery:
                 border, outline=ACCENT if self.page.focus_get() == card else stroke,
             ))
         card.bind("<Button-1>", lambda _: self.open_tile(item))
+        card.bind("<Button-3>", lambda event: self.show_file_menu(item, card, event.x_root, event.y_root))
+        card.bind("<Delete>", lambda _: self.app.trash_media(item))
         card.bind("<Return>", lambda _: self.open_tile(item))
         for key, delta in (
             ("<Left>", -1), ("<Right>", 1), ("<Up>", -self.columns), ("<Down>", self.columns),
@@ -447,18 +496,27 @@ class Gallery:
         else:
             self.queued[self.pool.submit(cover_image, item, self.card_size)] = (key, card, image_id)
 
+    def show_file_menu(self, item, card, x, y):
+        card.focus_set()
+        self.file_menu.entryconfigure(0, command=lambda: self.app.trash_media(item))
+        try:
+            self.file_menu.tk_popup(x, y)
+        finally:
+            self.file_menu.grab_release()
+        return "break"
+
     def focus_card(self, index):
         if 0 <= index < len(self.cards):
             self.cards[index].focus_set()
             _, height = self.card_size
-            top = 12 + index // self.columns * (height + 12)
+            top = CARD_GAP + index // self.columns * (height + CARD_GAP)
             view_top = self.canvas.canvasy(0)
             view_bottom = view_top + self.canvas.winfo_height()
             region_height = int(self.canvas.cget("scrollregion").split()[-1])
             if top < view_top:
-                self.canvas.yview_moveto(max(0, top - 12) / region_height)
+                self.canvas.yview_moveto(max(0, top - CARD_GAP) / region_height)
             elif top + height > view_bottom:
-                self.canvas.yview_moveto((top + height + 12 - self.canvas.winfo_height()) / region_height)
+                self.canvas.yview_moveto((top + height + CARD_GAP - self.canvas.winfo_height()) / region_height)
         return "break"
 
     def fit_caption(self, text, width):
@@ -482,7 +540,7 @@ class Gallery:
                 continue
             image = future.result()
             self.cache[key] = image
-            if len(self.cache) > 96:
+            if len(self.cache) > max(96, self.page_size * 2):
                 self.cache.popitem(last=False)
             self.show_preview(card, image_id, image)
         self.preview_timer = self.page.after(36, self.read_previews)
@@ -496,14 +554,15 @@ class Gallery:
     def open_tile(self, item):
         self.sounds.play("open")
         if item.is_photo and item in self.photos:
-            PictureViewer(self.page, self.photos, self.photos.index(item), False, self.pool, self.open_file, self.sounds)
+            PictureViewer(self.page, self.photos, self.photos.index(item), False, self.pool, self.app.open_media,
+                          self.sounds)
         else:
-            self.open_file(item)
+            self.app.open_media(item)
 
     def start_slideshow(self):
         if self.photos:
             self.sounds.play("open")
-            PictureViewer(self.page, self.photos, 0, True, self.pool, self.open_file, self.sounds)
+            PictureViewer(self.page, self.photos, 0, True, self.pool, self.app.open_media, self.sounds)
 
     def close(self):
         self.page.after_cancel(self.preview_timer)
