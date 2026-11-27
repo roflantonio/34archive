@@ -42,7 +42,7 @@ namespace ArchiveBrowser
             tempFolder = Path.Combine(Path.GetTempPath(), "34archive-player-" + Guid.NewGuid().ToString("N"));
 
             Text = "34archive";
-            BackColor = Color.FromArgb(11, 16, 27);
+            BackColor = Color.FromArgb(7, 25, 35);
             FormBorderStyle = parent == IntPtr.Zero ? FormBorderStyle.Sizable : FormBorderStyle.None;
             ClientSize = new Size(940, 580);
             ShowInTaskbar = parent == IntPtr.Zero;

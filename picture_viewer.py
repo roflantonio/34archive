@@ -6,7 +6,7 @@ from tkinter import ttk
 
 from PIL import Image, ImageOps, ImageTk
 
-from appearance import BG, MUTED, OUTLINE, SIDEBAR
+from appearance import BG, MUTED, OUTLINE, STAGE, viewer_chrome
 
 AUTO = "Авто"
 WHOLE = "Целиком"
@@ -51,7 +51,6 @@ class PictureViewer:
         self.window.title("34archive — просмотр фото")
         self.window.geometry("980x700")
         self.window.minsize(640, 460)
-        self.window.transient(parent.winfo_toplevel())
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.pictures = pictures
         self.index = index
@@ -70,14 +69,15 @@ class PictureViewer:
         self.zoom = tk.StringVar(value=AUTO)
         self.interval = tk.StringVar(value=DURATIONS[1])
         self.caption = tk.StringVar()
+        self.page_name = tk.StringVar()
         self.hint = tk.StringVar()
         self.build()
         self.load()
         self.window.grab_set()
-        self.window.focus_set()
 
     def build(self):
-        toolbar = ttk.Frame(self.window, padding=(14, 10, 14, 5))
+        viewer_chrome(self.window, self.window.master, self.close, self.page_name)
+        toolbar = ttk.Frame(self.window, padding=(20, 10, 20, 4))
         toolbar.pack(fill="x")
         controls_state = "normal" if len(self.pictures) > 1 else "disabled"
         ttk.Button(toolbar, text="‹ Назад", state=controls_state,
@@ -92,7 +92,6 @@ class PictureViewer:
         )
         interval.pack(side="left")
         interval.bind("<<ComboboxSelected>>", lambda _: self.schedule_slide())
-        ttk.Button(toolbar, text="Закрыть", command=self.close).pack(side="right")
         zoom = ttk.Combobox(
             toolbar, values=(AUTO, WHOLE, FRAMED), state="readonly", textvariable=self.zoom, width=12,
         )
@@ -100,11 +99,11 @@ class PictureViewer:
         zoom.bind("<<ComboboxSelected>>", lambda _: self.zoom_changed())
         ttk.Label(toolbar, text="Масштаб", style="Muted.TLabel").pack(side="right")
 
-        self.stage = tk.Frame(self.window, bg=SIDEBAR)
+        self.stage = tk.Frame(self.window, bg=STAGE)
         self.stage.pack(fill="both", expand=True, padx=14, pady=6)
         self.stage.bind("<Configure>", lambda _: self.layout_picture())
         self.frame = tk.Frame(self.stage, bg=OUTLINE)
-        self.canvas = tk.Canvas(self.frame, bg=SIDEBAR, bd=0, highlightthickness=0, yscrollincrement=28)
+        self.canvas = tk.Canvas(self.frame, bg=STAGE, bd=0, highlightthickness=0, yscrollincrement=28)
         self.scrollbar = ttk.Scrollbar(self.frame, orient="vertical", command=self.scrollbar_action)
         self.canvas.configure(yscrollcommand=self.offset_changed)
         self.tile = self.canvas.create_image(0, 0, anchor="nw")
@@ -128,7 +127,6 @@ class PictureViewer:
         self.window.bind("<Home>", lambda _: self.scrollbar_action("moveto", 0))
         self.window.bind("<End>", lambda _: self.scrollbar_action("moveto", 1))
         self.window.bind("<space>", lambda _: self.toggle_play())
-        self.window.bind("<Escape>", lambda _: self.close())
 
     def load(self):
         if self.pending is not None:
@@ -136,7 +134,8 @@ class PictureViewer:
         if self.poll_timer is not None:
             self.window.after_cancel(self.poll_timer)
         item = self.pictures[self.index]
-        self.caption.set(f"{self.index + 1} / {len(self.pictures)}   ·   {item.day}   ·   {item.name}")
+        self.page_name.set(item.name)
+        self.caption.set(f"{self.index + 1} / {len(self.pictures)}   ·   {item.day}")
         self.hint.set("")
         self.picture = None
         self.canvas.itemconfigure(self.tile, image="")

@@ -16,7 +16,7 @@ from tkinter import font, ttk
 
 from PIL import Image, ImageOps, ImageTk
 
-from appearance import ACCENT, BG, FONT, INK, MUTED, OUTLINE, SIDEBAR, SURFACE
+from appearance import ACCENT, BG, FONT, INK, MUTED, OUTLINE, SIDEBAR, STAGE, SURFACE
 from duplicates import STILL_EXTENSIONS, media_paths
 from media_tools import video_poster
 from picture_viewer import PictureViewer
@@ -139,31 +139,66 @@ def preview_image(path, size):
         return None
 
 
+def cover_image(item, size):
+    loader = video_poster if item.is_playable and item.path.suffix.lower() != ".gif" else preview_image
+    image = loader(item.path, (size[0] * 2, size[1] * 2))
+    if image is None:
+        return None
+    image = ImageOps.fit(image, size, Image.Resampling.LANCZOS, centering=(0.5, 0.37))
+    cover = Image.new("RGBA", size, STAGE)
+    cover.alpha_composite(image)
+    width, height = size
+    shade_height = min(88, height)
+    shade = Image.new("RGBA", (width, shade_height), "#04111b")
+    values = bytes(round(248 * (row / max(1, shade_height - 29)) ** 0.9) if row < shade_height - 29 else 248
+                   for row in range(shade_height))
+    shade.putalpha(Image.frombytes("L", (1, shade_height), values).resize(shade.size))
+    cover.alpha_composite(shade, (0, height - shade_height))
+    return cover
+
+
+def shelf_background():
+    """A small gradient scaled to the viewport, independent of the scrolled cards."""
+    width, height = 100, 72
+    pixels = []
+    for y in range(height):
+        for x in range(width):
+            distance = ((x / width - 0.19) ** 2 * 0.82 + (y / height - 0.05) ** 2 * 0.64)
+            light = math.exp(-3.4 * distance)
+            pixels.append((round(8 + 11 * light), round(26 + 46 * light), round(37 + 48 * light)))
+    return Image.frombytes("RGB", (width, height), bytes(channel for pixel in pixels for channel in pixel))
+
+
 class Gallery:
-    def __init__(self, page, button, refresh, go_import, open_file, add_to_comic, sounds):
+    def __init__(self, page, button, refresh, go_import, open_file, add_to_comic, clear_search, sounds):
         self.page = page
         self.open_file = open_file
         self.add_to_comic = add_to_comic
+        self.clear_search = clear_search
         self.sounds = sounds
         self.items = []
         self.filtered = []
         self.photos = []
         self.page_index = 0
-        self.columns = 0
-        self.images = []
+        self.query = ()
+        self.width = 900
+        self.columns = 4
+        self.card_size = (206, 178)
+        self.cards = []
         self.queued = {}
         self.cache = OrderedDict()
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="thumbnail")
-        self.caption_font = font.Font(page, family=FONT, size=10)
+        self.caption_font = font.Font(page, family=FONT, size=11, weight="bold")
         self.category = tk.StringVar(value=ALL_CATEGORIES)
         self.date = tk.StringVar(value=ALL_DATES)
         self.album = tk.StringVar(value=ALL_ALBUMS)
-        self.detail = tk.StringVar(value="")
-        self.counter = tk.StringVar(value="")
+        self.detail = tk.StringVar()
+        self.counter = tk.StringVar()
         self.preview_timer = self.page.after(36, self.read_previews)
+        self.resize_timer = None
 
         categories = ttk.Frame(page)
-        categories.pack(fill="x", pady=(0, 10))
+        categories.pack(fill="x", pady=(0, 9))
         self.type_buttons = {}
         for name in (ALL_CATEGORIES, *LIBRARY_TYPES):
             tab = ttk.Button(categories, text=name, command=lambda choice=name: self.select_type(choice))
@@ -173,54 +208,47 @@ class Gallery:
 
         controls = ttk.Frame(page)
         controls.pack(fill="x", pady=(0, 12))
-        self.album_box = ttk.Combobox(
-            controls, state="readonly", textvariable=self.album, width=17,
-        )
+        self.album_box = ttk.Combobox(controls, state="readonly", textvariable=self.album, width=17)
         self.album_box.bind("<<ComboboxSelected>>", self.filter_changed)
         self.date_box = ttk.Combobox(
-            controls, values=(ALL_DATES,), state="readonly", textvariable=self.date, width=15, height=15,
+            controls, values=(ALL_DATES,), state="readonly", textvariable=self.date, width=12, height=15,
         )
         self.date_box.pack(side="left")
         self.date_box.bind("<<ComboboxSelected>>", self.filter_changed)
-        self.slideshow = ttk.Button(
-            controls, text="Слайд-шоу", style="Accent.TButton", command=self.start_slideshow, state="disabled",
-        )
+        ttk.Label(controls, textvariable=self.detail, style="Muted.TLabel").pack(side="left", padx=11)
+        self.slideshow = ttk.Button(controls, text="Слайд-шоу", command=self.start_slideshow, state="disabled")
         self.slideshow.pack(side="right")
 
         results = ttk.Frame(page)
         results.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(results, bg=BG, highlightthickness=0, bd=0)
+        self.canvas = tk.Canvas(results, bg=BG, highlightthickness=1, highlightbackground=OUTLINE,
+                                bd=0, yscrollincrement=26)
+        self.backdrop = shelf_background()
+        self.backdrop_image = None
+        self.backdrop_id = self.canvas.create_image(0, 0, anchor="nw")
         self.scrollbar = ttk.Scrollbar(results, orient="vertical", command=self.canvas.yview)
-        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.canvas.configure(yscrollcommand=self.scroll_position)
         self.scrollbar.pack(side="right", fill="y", padx=(5, 0))
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.tiles = ttk.Frame(self.canvas)
-        self.tile_window = self.canvas.create_window(0, 0, window=self.tiles, anchor="nw")
-        self.tiles.bind("<Configure>", lambda _: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", self.resize)
         self.bind_wheel(self.canvas)
-        self.bind_wheel(self.tiles)
 
-        self.empty = tk.Frame(self.canvas, bg=SURFACE, highlightthickness=1, highlightbackground=OUTLINE)
+        self.empty = tk.Frame(self.canvas, bg=SIDEBAR, highlightthickness=1, highlightbackground=OUTLINE)
         self.empty_message = tk.Label(
-            self.empty, bg=SURFACE, fg=INK, font=(FONT, 14, "bold"), pady=12, padx=20, wraplength=430,
+            self.empty, bg=SIDEBAR, fg=INK, font=(FONT, 15, "bold"), pady=12, padx=24, wraplength=420,
         )
-        self.empty_message.pack(pady=(19, 0))
-        self.empty_help = tk.Label(
-            self.empty, text="Импортируйте JSON-экспорт Telegram Desktop.",
-            bg=SURFACE, fg=MUTED, pady=5, padx=12, wraplength=430,
-        )
-        self.empty_action = ttk.Button(self.empty)
-        self.go_import = go_import
+        self.empty_message.pack(pady=(16, 0))
+        self.empty_help = tk.Label(self.empty, bg=SIDEBAR, fg=MUTED, pady=5, padx=24, wraplength=420)
         self.empty_help.pack()
-        self.empty_action.pack(pady=(10, 22))
+        self.empty_action = ttk.Button(self.empty, style="Accent.TButton")
+        self.empty_action.pack(pady=(10, 20))
+        self.go_import = go_import
 
         footer = ttk.Frame(page)
-        footer.pack(fill="x", pady=(12, 0))
-        ttk.Label(footer, textvariable=self.detail, style="Muted.TLabel").pack(side="left")
+        footer.pack(fill="x", pady=(10, 0))
         self.next_page = ttk.Button(footer, text="Следующая ›", command=lambda: self.change_page(1))
         self.next_page.pack(side="right")
-        ttk.Label(footer, textvariable=self.counter, width=13, anchor="center").pack(side="right")
+        ttk.Label(footer, textvariable=self.counter, width=10, anchor="center").pack(side="right")
         self.previous_page = ttk.Button(footer, text="‹ Предыдущая", command=lambda: self.change_page(-1))
         self.previous_page.pack(side="right")
         self.set_media([])
@@ -235,6 +263,10 @@ class Gallery:
         self.canvas.yview_scroll(direction * 3, "units")
         return "break"
 
+    def scroll_position(self, first, last):
+        self.scrollbar.set(first, last)
+        self.canvas.coords(self.backdrop_id, self.canvas.canvasx(0), self.canvas.canvasy(0))
+
     def set_media(self, items):
         self.items = items
         self.cache.clear()
@@ -242,7 +274,7 @@ class Gallery:
         if albums:
             choices = (*BROWSER_ALBUMS.values(), RECOVERED_ALBUM)
             self.album_box.configure(values=(ALL_ALBUMS, *(name for name in choices if name in albums)))
-            self.album_box.pack(side="left", padx=(7, 0))
+            self.album_box.pack(side="left", padx=(7, 0), before=self.slideshow)
         else:
             self.album_box.pack_forget()
         if self.album.get() not in albums:
@@ -250,6 +282,8 @@ class Gallery:
         self.filter_changed()
 
     def reset_filters(self):
+        self.clear_search()
+        self.query = ()
         self.category.set(ALL_CATEGORIES)
         self.date.set(ALL_DATES)
         self.album.set(ALL_ALBUMS)
@@ -259,6 +293,12 @@ class Gallery:
         self.sounds.play("select")
         self.category.set(category)
         self.filter_changed()
+
+    def find(self, query):
+        query = tuple(query.casefold().split())
+        if self.query != query:
+            self.query = query
+            self.filter_changed()
 
     def filter_changed(self, _=None):
         category = self.category.get()
@@ -274,6 +314,8 @@ class Gallery:
         if selected != ALL_DATES and selected not in days:
             self.date.set(ALL_DATES)
             selected = ALL_DATES
+        if self.query:
+            items = [item for item in items if all(word in item.path.name.casefold() for word in self.query)]
         self.filtered = items if selected == ALL_DATES else [item for item in items if item.day == selected]
         self.photos = [item for item in self.filtered if item.is_photo]
         self.slideshow.state(["!disabled"] if self.photos else ["disabled"])
@@ -281,104 +323,147 @@ class Gallery:
         self.render()
 
     def resize(self, event):
-        self.canvas.itemconfigure(self.tile_window, width=event.width)
-        columns = 4 if event.width >= 1140 else 3 if event.width >= 660 else 2
-        if columns != self.columns:
-            self.columns = columns
+        if self.resize_timer is not None:
+            self.page.after_cancel(self.resize_timer)
+        self.resize_timer = self.page.after(75, self.resize_shelf, event.width, event.height)
+
+    def resize_shelf(self, width, height):
+        self.resize_timer = None
+        self.backdrop_image = ImageTk.PhotoImage(
+            self.backdrop.resize((max(width, 1), max(height, 1)), Image.Resampling.BILINEAR), master=self.canvas,
+        )
+        self.canvas.itemconfigure(self.backdrop_id, image=self.backdrop_image)
+        if width != self.width:
+            self.width = width
+            self.columns = max(2, min(6, (width - 20) // 221))
+            gap = 12
+            card_width = max(1, (width - gap * (self.columns + 1)) // self.columns)
+            self.card_size = card_width, min(280, max(146, round(card_width * 0.85)))
             self.render()
+        else:
+            self.update_scrollregion()
+
+    def update_scrollregion(self):
+        end = len(self.cards)
+        height = math.ceil(end / self.columns) * (self.card_size[1] + 12) + 12
+        self.canvas.configure(scrollregion=(0, 0, self.width, max(height, self.canvas.winfo_height())))
 
     def cancel_previews(self):
         for future in self.queued:
             future.cancel()
         self.queued.clear()
 
-    def change_page(self, delta):
-        last = max(0, math.ceil(len(self.filtered) / PAGE_SIZE) - 1)
-        self.page_index = min(last, max(0, self.page_index + delta))
-        self.render()
+    def change_page(self, delta, focus=False):
+        target = self.page_index + delta
+        if 0 <= target < math.ceil(len(self.filtered) / PAGE_SIZE):
+            self.page_index = target
+            self.render()
+            if focus:
+                self.focus_card(0)
+        return "break"
 
     def render(self):
         self.cancel_previews()
-        for child in self.tiles.winfo_children():
-            child.destroy()
-        self.images.clear()
-        if not self.filtered:
-            message = "В этой подборке нет файлов" if self.items else "Медиатека пока пуста"
-            self.empty_message.configure(text=message)
-            self.empty_help.configure(text="Попробуйте изменить дату или тип файлов." if self.items
-                                      else "Импортируйте JSON-экспорт Telegram Desktop.")
-            self.empty_action.configure(text="Сбросить фильтры" if self.items else "К импорту",
+        focus = self.page.focus_get()
+        focused = next((card.item_path for card in self.cards if card == focus), None)
+        for card in self.cards:
+            card.destroy()
+        self.cards.clear()
+        self.canvas.delete("card")
+        count = len(self.filtered)
+        if not count:
+            self.empty_message.configure(text="Ничего не найдено" if self.items else "Медиатека пока пуста")
+            self.empty_help.configure(text="Измените запрос или фильтры." if self.items
+                                      else "Импортируйте экспорт Telegram Desktop или выберите папку архива.")
+            self.empty_action.configure(text="Сбросить фильтры" if self.items else "Открыть импорт",
                                         command=self.reset_filters if self.items else self.go_import)
-            self.empty.place(relx=0.5, rely=0.43, anchor="center")
+            self.empty.place(relx=0.5, rely=0.46, anchor="center")
         else:
             self.empty.place_forget()
-            columns = self.columns or 3
-            for column in range(4):
-                self.tiles.columnconfigure(column, weight=int(column < columns), uniform="tiles" if column < columns else "")
             start = self.page_index * PAGE_SIZE
             for index, item in enumerate(self.filtered[start:start + PAGE_SIZE]):
-                self.tile(item, index // columns, index % columns)
-        count = len(self.filtered)
+                self.tile(item, index)
         page_count = math.ceil(count / PAGE_SIZE)
         self.detail.set(f"Файлов · {count:,}".replace(",", " "))
         self.counter.set(f"{self.page_index + 1} / {page_count}" if page_count else "0 / 0")
         self.previous_page.state(["!disabled"] if self.page_index else ["disabled"])
         self.next_page.state(["!disabled"] if self.page_index + 1 < page_count else ["disabled"])
+        self.update_scrollregion()
         self.canvas.yview_moveto(0)
+        for index, card in enumerate(self.cards):
+            if card.item_path == focused:
+                self.focus_card(index)
+                break
 
-    def tile(self, item, row, column):
-        frame = tk.Frame(
-            self.tiles, bg=SURFACE, highlightbackground=OUTLINE, highlightcolor=ACCENT, highlightthickness=1,
-            cursor="hand2", takefocus=True,
-        )
-        frame.grid(row=row, column=column, padx=(0, 9), pady=(0, 9), sticky="nsew")
-        preview_box = tk.Frame(frame, height=153, bg=SIDEBAR)
-        preview_box.pack(fill="x", padx=1, pady=1)
-        preview_box.pack_propagate(False)
-        suffix = item.path.suffix.upper().lstrip(".")
-        preview = tk.Label(preview_box, text=suffix or item.category, font=(FONT, 15, "bold"),
-                           bg=SIDEBAR, fg=MUTED, cursor="hand2")
-        preview.pack(fill="both", expand=True)
-        overlay = None
+    def tile(self, item, index):
+        width, height = self.card_size
+        card = tk.Canvas(self.canvas, width=width, height=height, bg=STAGE, bd=0,
+                         highlightthickness=0, takefocus=True, cursor="hand2")
+        card.item_path = item.path
+        column, row = index % self.columns, index // self.columns
+        self.canvas.create_window(12 + column * (width + 12), 12 + row * (height + 12),
+                                  window=card, anchor="nw", tags="card")
+        self.cards.append(card)
+        image_id = card.create_image(0, 0, anchor="nw")
         if item.is_playable:
-            overlay = tk.Label(preview_box, text="▶  GIF" if item.category == "GIF" else "▶  Видео",
-                               bg=SIDEBAR, fg=INK, padx=8, pady=4, font=(FONT, 9, "bold"),
-                               cursor="hand2")
-            overlay.place(relx=0, rely=1, x=8, y=-8, anchor="sw")
-        caption = tk.Label(
-            frame, width=1, font=self.caption_font, bg=SURFACE, fg=INK, anchor="w", padx=9, pady=4,
-        )
-        caption.pack(fill="x")
-        name = item.tile_name
-        caption.bind("<Configure>", lambda event: self.fit_caption(caption, name, event.width - 18))
-        details = tk.Frame(frame, bg=SURFACE)
-        details.pack(fill="x", pady=(0, 7))
-        meta = tk.Label(details, text=item.day, bg=SURFACE, fg=MUTED, font=(FONT, 9), anchor="w", padx=9)
-        meta.pack(side="left")
+            x, y = width // 2, (height - 46) // 2
+            card.create_oval(x - 21, y - 21, x + 21, y + 21, fill=STAGE, outline=MUTED)
+            card.create_polygon(x - 5, y - 9, x - 5, y + 9, x + 10, y, fill=INK)
+        else:
+            placeholder = card.create_text(width // 2, (height - 46) // 2,
+                                           text=item.path.suffix[1:].upper(), fill=MUTED, font=(FONT, 13))
+            card.itemconfigure(placeholder, tags="placeholder")
+        badge = "ВИДЕО" if item.category == "Видео" else "GIF" if item.is_playable else ""
+        if badge:
+            card.create_rectangle(9, 9, 73 if badge == "ВИДЕО" else 46, 33, fill=STAGE, width=0)
+            card.create_text(17, 21, text=badge, fill=ACCENT, font=(FONT, 9, "bold"), anchor="w")
+        card.create_text(12, height - 35, text=self.fit_caption(item.tile_name, width - 24),
+                         fill=INK, font=self.caption_font, anchor="w")
+        card.create_text(12, height - 15, text=item.day, fill=MUTED, font=(FONT, 9), anchor="w")
         if item.is_photo:
-            ttk.Button(details, text="+ В комикс", command=lambda: self.add_to_comic(item)).pack(
-                side="right", padx=5,
-            )
-        widgets = (frame, preview, preview_box, caption, meta)
-        if overlay is not None:
-            widgets += (overlay,)
-        for widget in widgets:
-            widget.bind("<Button-1>", lambda _, file=item: self.open_tile(file))
-            self.bind_wheel(widget)
-        frame.bind("<Return>", lambda _: self.open_tile(item))
-        if item.path.suffix.lower() in STILL_EXTENSIONS or item.is_playable:
-            if item.path in self.cache:
-                self.cache.move_to_end(item.path)
-                self.show_preview(preview, self.cache[item.path])
-            else:
-                loader = video_poster if item.is_playable and item.path.suffix.lower() != ".gif" else preview_image
-                future = self.pool.submit(loader, item.path, (320, 153))
-                self.queued[future] = (item.path, preview)
+            add = ttk.Button(card, text="+ В комикс", style="Compact.TButton", command=lambda: self.add_to_comic(item))
+            card.create_window(width - 9, 9, window=add, anchor="ne")
+            self.bind_wheel(add)
+        border = card.create_rectangle(1, 1, width - 2, height - 2, outline=OUTLINE, width=2)
+        for event, color in (
+            ("<Enter>", ACCENT), ("<Leave>", OUTLINE), ("<FocusIn>", ACCENT), ("<FocusOut>", OUTLINE),
+        ):
+            card.bind(event, lambda e, stroke=color: card.itemconfigure(
+                border, outline=ACCENT if self.page.focus_get() == card else stroke,
+            ))
+        card.bind("<Button-1>", lambda _: self.open_tile(item))
+        card.bind("<Return>", lambda _: self.open_tile(item))
+        for key, delta in (
+            ("<Left>", -1), ("<Right>", 1), ("<Up>", -self.columns), ("<Down>", self.columns),
+        ):
+            card.bind(key, lambda _, offset=delta: self.focus_card(index + offset))
+        card.bind("<Prior>", lambda _: self.change_page(-1, True))
+        card.bind("<Next>", lambda _: self.change_page(1, True))
+        self.bind_wheel(card)
+        key = item.path, self.card_size
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            self.show_preview(card, image_id, self.cache[key])
+        else:
+            self.queued[self.pool.submit(cover_image, item, self.card_size)] = (key, card, image_id)
 
-    def fit_caption(self, label, text, width):
+    def focus_card(self, index):
+        if 0 <= index < len(self.cards):
+            self.cards[index].focus_set()
+            _, height = self.card_size
+            top = 12 + index // self.columns * (height + 12)
+            view_top = self.canvas.canvasy(0)
+            view_bottom = view_top + self.canvas.winfo_height()
+            region_height = int(self.canvas.cget("scrollregion").split()[-1])
+            if top < view_top:
+                self.canvas.yview_moveto(max(0, top - 12) / region_height)
+            elif top + height > view_bottom:
+                self.canvas.yview_moveto((top + height + 12 - self.canvas.winfo_height()) / region_height)
+        return "break"
+
+    def fit_caption(self, text, width):
         if self.caption_font.measure(text) <= width:
-            label.configure(text=text)
-            return
+            return text
         low, high = 0, len(text)
         while low < high:
             middle = (low + high + 1) // 2
@@ -386,27 +471,27 @@ class Gallery:
                 low = middle
             else:
                 high = middle - 1
-        label.configure(text=text[:low] + "…")
+        return text[:low] + "…"
 
     def read_previews(self):
         for future in tuple(self.queued):
             if not future.done():
                 continue
-            path, preview = self.queued.pop(future)
+            key, card, image_id = self.queued.pop(future)
             if future.cancelled():
                 continue
             image = future.result()
-            self.cache[path] = image
+            self.cache[key] = image
             if len(self.cache) > 96:
                 self.cache.popitem(last=False)
-            self.show_preview(preview, image)
+            self.show_preview(card, image_id, image)
         self.preview_timer = self.page.after(36, self.read_previews)
 
-    def show_preview(self, label, image):
+    def show_preview(self, card, image_id, image):
         if image is not None:
-            picture = ImageTk.PhotoImage(image, master=self.page)
-            self.images.append(picture)
-            label.configure(image=picture, text="")
+            card.preview = ImageTk.PhotoImage(image, master=self.page)
+            card.itemconfigure(image_id, image=card.preview)
+            card.delete("placeholder")
 
     def open_tile(self, item):
         self.sounds.play("open")
@@ -422,5 +507,7 @@ class Gallery:
 
     def close(self):
         self.page.after_cancel(self.preview_timer)
+        if self.resize_timer is not None:
+            self.page.after_cancel(self.resize_timer)
         self.cancel_previews()
         self.pool.shutdown(wait=False, cancel_futures=True)

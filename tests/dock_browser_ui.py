@@ -11,6 +11,7 @@ def main():
     browser = Path(sys.argv[1]).resolve(strict=True)
     window = tk.Tk()
     window.geometry("1000x700")
+    window.attributes("-fullscreen", True)
     frame = tk.Frame(window)
     frame.pack(fill="both", expand=True)
     window.update()

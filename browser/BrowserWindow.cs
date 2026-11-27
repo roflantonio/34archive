@@ -16,10 +16,10 @@ namespace ArchiveBrowser
 {
     internal sealed class BrowserWindow : Form
     {
-        private static readonly Color Background = Color.FromArgb(17, 18, 27);
-        private static readonly Color PanelColor = Color.FromArgb(26, 28, 41);
-        private static readonly Color Ink = Color.FromArgb(243, 243, 251);
-        private static readonly Color Accent = Color.FromArgb(182, 163, 255);
+        private static readonly Color Background = Color.FromArgb(10, 29, 40);
+        private static readonly Color PanelColor = Color.FromArgb(21, 52, 67);
+        private static readonly Color Ink = Color.FromArgb(238, 247, 250);
+        private static readonly Color Accent = Color.FromArgb(101, 220, 235);
 
         private const string AdsCss = "[id^=ad_],[class~='ad'],[class~='advertisement']," +
             "[class*='ad-banner'],[id*='popunder'],iframe[src*='ads.']{display:none!important}";
@@ -95,10 +95,10 @@ namespace ArchiveBrowser
             var button = new Button
             {
                 Text = label, AutoSize = true, Height = 30, FlatStyle = FlatStyle.Flat,
-                ForeColor = primary ? Color.FromArgb(23,18,43) : Ink, BackColor = primary ? Accent : PanelColor,
+                ForeColor = primary ? Color.FromArgb(8, 32, 42) : Ink, BackColor = primary ? Accent : PanelColor,
                 Margin = new Padding(2, 1, 3, 1), Padding = new Padding(5, 0, 5, 0), Cursor = Cursors.Hand
             };
-            button.FlatAppearance.BorderColor = Color.FromArgb(49, 52, 72);
+            button.FlatAppearance.BorderColor = Color.FromArgb(43, 83, 99);
             button.Click += action;
             return button;
         }
@@ -133,6 +133,9 @@ namespace ArchiveBrowser
                 work.Controls.Add(logo);
             }
             groups.Margin = new Padding(6, 3, 4, 0);
+            groups.BackColor = Background;
+            groups.ForeColor = Ink;
+            groups.FlatStyle = FlatStyle.Flat;
             groups.SelectedIndexChanged += (_, __) =>
             {
                 if (refreshing || groups.SelectedIndex < 0 || groups.SelectedIndex == workspace.ActiveGroup)
@@ -197,7 +200,7 @@ namespace ArchiveBrowser
             root.Controls.Add(actions, 0, 3);
             root.Controls.Add(web, 0, 4);
             status.Padding = new Padding(7, 1, 0, 0);
-            status.ForeColor = Color.FromArgb(167, 171, 193);
+            status.ForeColor = Color.FromArgb(164, 190, 201);
             root.Controls.Add(status, 0, 5);
             Controls.Add(root);
         }

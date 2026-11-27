@@ -1,14 +1,14 @@
 :root {
   color-scheme: dark;
   font: 15px "Segoe UI", sans-serif;
-  color: #f5f7ff;
-  background: #0b101b;
-  accent-color: #88aaff;
+  color: #eef7fa;
+  background: #071923;
+  accent-color: #65dceb;
 }
 * { box-sizing: border-box; }
 body { margin: 0; }
 #player { position: relative; height: 100dvh; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
-video { width: 100%; height: 100%; min-height: 0; object-fit: contain; background: #080d16; }
+video { width: 100%; height: 100%; min-height: 0; object-fit: contain; background: #06141d; }
 #message {
   position: absolute;
   top: 42%;
@@ -16,29 +16,29 @@ video { width: 100%; height: 100%; min-height: 0; object-fit: contain; backgroun
   transform: translate(-50%, -50%);
   margin: 0;
   padding: .85em 1.2em;
-  border: 1px solid #2e3d57;
+  border: 1px solid #2b5363;
   border-radius: 12px;
-  background: #192132;
+  background: #153443;
   text-align: center;
 }
-#controls { padding: 8px 17px 11px; background: #141d2d; border-top: 1px solid #2e3d57; }
+#controls { padding: 11px 21px 14px; background: #0a1d28; border-top: 1px solid #2b5363; }
 #timeline { display: block; width: 100%; margin: 0 0 7px; cursor: pointer; }
 #toolbar { display: flex; align-items: center; gap: 9px; }
 button, select {
   color: inherit;
-  background: #232f45;
-  border: 1px solid #2e3d57;
-  border-radius: 8px;
+  background: #193e4e;
+  border: 1px solid #2b5363;
+  border-radius: 4px;
   padding: 6px 11px;
   min-width: 37px;
   min-height: 33px;
   cursor: pointer;
   font: inherit;
 }
-button:hover, select:hover { background: #2e4061; }
+button:hover, select:hover { background: #245569; }
 button:disabled { opacity: .5; cursor: default; }
-#play { color: #10172c; background: #88aaff; font-weight: 700; }
-#time { color: #a6b4cd; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#play { color: #08202a; background: #65dceb; font-weight: 700; }
+#time { color: #a4bec9; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #volume { width: min(16vw, 105px); }
 .spacer { flex: 1; }
 .sr-only { position: absolute; clip-path: inset(50%); white-space: nowrap; overflow: hidden; width: 1px; height: 1px; }

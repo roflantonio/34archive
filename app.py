@@ -10,6 +10,7 @@ import sys
 import threading
 import tkinter as tk
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -24,7 +25,8 @@ import media_tools
 from comics_view import ComicsView
 import telegram_archive as telegram
 from appearance import (
-    ACCENT, BG, FONT, INK, MUTED, SIDEBAR, SURFACE, Navigation, Sounds, apply_theme, nav_icon, pill,
+    ACCENT, BG, FONT, HEADER, INK, MUTED, OUTLINE, SIDEBAR, STAGE, SURFACE,
+    Navigation, Sounds, apply_theme, nav_icon, set_fullscreen, viewer_chrome,
 )
 from storage import (
     FILES_EXPORT_SUFFIX, INDEX, archive_lock, atomic_text, channel_folders, purge_files, put_in_trash, refresh_indexes,
@@ -115,6 +117,10 @@ class App:
         self.status = tk.StringVar(value="Готово")
         self.page_title = tk.StringVar()
         self.sound_label = tk.StringVar(value=self.sound_text())
+        self.fullscreen_label = tk.StringVar()
+        self.clock_label = tk.StringVar()
+        self.search = tk.StringVar()
+        self.search_timer = None
         self.summary = tk.StringVar(value="Запустите поиск в папке архива.")
         self.import_summary = tk.StringVar()
         self.trash_summary = tk.StringVar(value="Обновите список файлов в корзине.")
@@ -129,29 +135,33 @@ class App:
 
     def build(self):
         self.window.title("34archive — архив Telegram")
-        self.window.geometry("1230x790")
-        self.window.minsize(1000, 650)
+        screen_width = self.window.winfo_screenwidth()
+        screen_height = self.window.winfo_screenheight()
+        self.window.geometry(f"{min(1390, screen_width - 55)}x{min(880, screen_height - 75)}")
+        self.window.minsize(min(960, screen_width), min(620, screen_height))
         apply_theme(self.window)
+        self.set_display_mode(self.config.get("fullscreen", True), remember=False)
+        self.window.bind("<F11>", lambda _: self.toggle_fullscreen())
+        self.window.bind("<Escape>", self.exit_fullscreen)
+        self.window.bind("<Control-f>", self.focus_search)
+        self.build_header()
 
-        self.navigation = Navigation(self.window, self.show_page)
-        self.navigation.frame.pack(side="left", fill="y")
-        sound_toggle = tk.Button(
-            self.navigation.frame, textvariable=self.sound_label, command=self.toggle_sound,
-            bg=SIDEBAR, fg=MUTED, activebackground=SURFACE, activeforeground=INK,
-            anchor="w", padx=11, pady=7, bd=0, relief="flat", cursor="hand2",
-            highlightthickness=1, highlightbackground=SIDEBAR,
-        )
-        sound_toggle.pack(side="bottom", fill="x", padx=13, pady=15)
+        workspace = ttk.Frame(self.window)
+        workspace.pack(side="top", fill="both", expand=True)
+        workspace.columnconfigure(1, weight=1)
+        workspace.rowconfigure(0, weight=1)
 
-        layout = ttk.Frame(self.window, padding=(25, 19))
-        layout.pack(side="left", fill="both", expand=True)
+        sidebar = tk.Frame(workspace, bg=SIDEBAR, padx=16, pady=17)
+        sidebar.grid(row=0, column=0, sticky="nsew")
+        self.build_sidebar(sidebar)
+        self.navigation = Navigation(sidebar, self.show_page)
+        self.navigation.frame.pack(fill="x", pady=(6, 0))
 
-        ttk.Label(layout, textvariable=self.page_title, font=(FONT, 26, "bold")).pack(
-            anchor="w", pady=(0, 12)
-        )
+        layout = ttk.Frame(workspace, padding=(25, 17, 25, 11))
+        layout.grid(row=0, column=1, sticky="nsew")
+
         self.archive_toolbar = ttk.Frame(layout, style="Panel.TFrame", padding=(12, 7))
         directory = self.archive_toolbar
-        directory.pack(fill="x", pady=(0, 14))
         ttk.Label(directory, text="Папка архива", style="Muted.Panel.TLabel").pack(side="left", padx=(0, 11))
         entry = ttk.Entry(directory, textvariable=self.directory)
         entry.pack(side="left", fill="x", expand=True)
@@ -159,7 +169,7 @@ class App:
         self.button(directory, "Сменить…", self.choose_folder).pack(side="left", padx=6)
         self.button(directory, "Открыть папку", self.open_root).pack(side="left")
 
-        body = ttk.Frame(layout)
+        body = self.body = ttk.Frame(layout)
         body.pack(fill="both", expand=True)
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
@@ -181,24 +191,105 @@ class App:
             self.pages[key] = (page, label)
             method(page)
 
-        footer = ttk.Frame(layout)
-        footer.pack(fill="x", pady=(10, 0))
-        ttk.Label(footer, textvariable=self.status, style="Muted.TLabel", wraplength=550).pack(side="left")
+        footer = tk.Frame(self.window, bg=HEADER, padx=20, pady=7, highlightthickness=1,
+                          highlightbackground=OUTLINE)
+        footer.pack(fill="x")
+        tk.Label(footer, textvariable=self.status, bg=HEADER, fg=MUTED, anchor="w", width=1).pack(
+            side="left", fill="x", expand=True,
+        )
         self.stop_button = ttk.Button(footer, text="Остановить", command=self.stop, state="disabled")
-        self.progress = ttk.Progressbar(footer, mode="determinate", length=110, maximum=100)
+        self.progress = ttk.Progressbar(footer, mode="determinate", length=130, maximum=100)
 
         try:
             has_archive = next(channel_folders(self.root()), None) is not None
         except (OSError, ValueError):
             has_archive = False
-        self.show_page("import")
-        if has_archive:
-            self.window.after_idle(self.show_page, "gallery")
+        self.show_page("gallery" if has_archive else "import")
+        self.tick_clock()
+
+    def build_header(self):
+        header = tk.Frame(self.window, bg=HEADER, padx=20, pady=11)
+        header.pack(fill="x")
+        logo = tk.Canvas(header, width=42, height=39, bg=HEADER, bd=0, highlightthickness=0)
+        logo.pack(side="left", padx=(0, 10))
+        logo.create_rectangle(3, 7, 38, 32, fill="#194655", outline=ACCENT, width=2)
+        logo.create_line(3, 13, 38, 13, fill=ACCENT, width=2)
+        logo.create_polygon(16, 17, 16, 28, 28, 22.5, fill=ACCENT, outline="")
+        tk.Label(header, text="34archive", bg=HEADER, fg=INK, font=(FONT, 20, "bold")).pack(side="left")
+        tk.Frame(header, width=1, height=31, bg=OUTLINE).pack(side="left", padx=21)
+        tk.Label(header, textvariable=self.page_title, bg=HEADER, fg=ACCENT, font=(FONT, 17),
+                 anchor="w", width=1).pack(side="left", fill="x", expand=True)
+        ttk.Button(header, textvariable=self.fullscreen_label, command=self.toggle_fullscreen).pack(side="right")
+        tk.Label(header, textvariable=self.clock_label, bg=HEADER, fg=MUTED, font=(FONT, 11),
+                 padx=15).pack(side="right")
+        tk.Frame(self.window, bg=OUTLINE, height=1).pack(fill="x")
+
+    def build_sidebar(self, parent):
+        tk.Label(parent, text="Поиск по имени  ·  Ctrl+F", bg=SIDEBAR, fg=MUTED, anchor="w",
+                 font=(FONT, 9)).pack(fill="x", pady=(0, 4))
+        self.search_entry = ttk.Entry(parent, textvariable=self.search, width=17)
+        self.search_entry.pack(fill="x")
+        self.search_entry.bind("<Return>", self.run_search)
+        self.search.trace_add("write", self.schedule_search)
+
+        actions = tk.Frame(parent, bg=SIDEBAR)
+        actions.pack(side="bottom", fill="x")
+        self.button(actions, "Папка архива…", self.choose_folder).pack(fill="x", pady=(0, 6))
+        controls = tk.Frame(actions, bg=SIDEBAR)
+        controls.pack(fill="x")
+        ttk.Button(controls, textvariable=self.sound_label, command=self.toggle_sound,
+                   style="Compact.TButton").pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(controls, text="Выход", command=self.close, style="Compact.TButton").pack(side="right")
+
+    def tick_clock(self):
+        self.clock_label.set(datetime.now().strftime("%d.%m   %H:%M"))
+        self.window.after(15000, self.tick_clock)
+
+    def set_display_mode(self, enabled, remember=True):
+        set_fullscreen(self.window, enabled)
+        self.fullscreen_label.set("В окно  F11" if enabled else "На весь экран  F11")
+        if remember:
+            try:
+                self.save_config()
+            except OSError as error:
+                self.status.set(explain(error))
+
+    def toggle_fullscreen(self):
+        self.set_display_mode(not self.window.archive_fullscreen)
+        return "break"
+
+    def exit_fullscreen(self, _=None):
+        if self.window.archive_fullscreen:
+            self.set_display_mode(False)
+            return "break"
+
+    def focus_search(self, _=None):
+        self.show_page("gallery")
+        self.search_entry.focus_set()
+        self.search_entry.selection_range(0, "end")
+        return "break"
+
+    def schedule_search(self, *_):
+        if self.search_timer is not None:
+            self.window.after_cancel(self.search_timer)
+        self.search_timer = self.window.after(150, self.apply_search)
+
+    def apply_search(self):
+        self.search_timer = None
+        self.gallery.find(self.search.get())
+
+    def run_search(self, _=None):
+        self.show_page("gallery")
+        if self.search_timer is not None:
+            self.window.after_cancel(self.search_timer)
+        self.apply_search()
+        return self.gallery.focus_card(0)
 
     def gallery_tab(self, page):
         self.gallery = media_library.Gallery(
             page, self.button, self.refresh_gallery, lambda: self.show_page("import"),
-            self.open_media, lambda item: self.comics.choose_for_image(item), self.sounds,
+            self.open_media, lambda item: self.comics.choose_for_image(item),
+            lambda: self.search.set(""), self.sounds,
         )
 
     def comics_tab(self, page):
@@ -261,6 +352,10 @@ class App:
             self.page_title.set(title)
             self.navigation.select(key)
             self.active_page = key
+            if key in ("import", "download"):
+                self.archive_toolbar.pack(fill="x", pady=(0, 13), before=self.body)
+            else:
+                self.archive_toolbar.pack_forget()
             if key == "browser":
                 self.window.after_idle(self.open_browser)
         if key == "comics":
@@ -314,18 +409,8 @@ class App:
         player.title(f"{item.name} — 34archive")
         player.geometry("980x670")
         player.minsize(620, 420)
-        player.transient(self.window)
-        bar = ttk.Frame(player, padding=(12, 8))
-        bar.pack(fill="x")
-        ttk.Button(bar, text="Закрыть", command=player.destroy).pack(side="right")
-        def fullscreen(_=None):
-            player.attributes("-fullscreen", not player.attributes("-fullscreen"))
-
-        ttk.Button(bar, text="⛶ Во весь экран", command=fullscreen).pack(side="right", padx=5)
-        player.bind("<F11>", fullscreen)
-        player.bind("<Escape>", lambda _: player.attributes("-fullscreen", False))
-        ttk.Label(bar, text=item.name, width=1, anchor="w").pack(side="left", fill="x", expand=True)
-        surface = tk.Frame(player, bg=BG, bd=0, highlightthickness=0)
+        viewer_chrome(player, self.window, player.destroy, tk.StringVar(master=player, value=item.name))
+        surface = tk.Frame(player, bg=STAGE, bd=0, highlightthickness=0)
         surface.pack(fill="both", expand=True)
         surface.update_idletasks()
         args = [str(binary), "--player", str(item.path), "--parent", str(surface.winfo_id())]
@@ -356,7 +441,7 @@ class App:
         player.after(500, watch)
 
     def sound_text(self):
-        return "Звук включён" if self.sounds.enabled else "Звук выключен"
+        return "Звук " + ("вкл" if self.sounds.enabled else "выкл")
 
     def toggle_sound(self):
         self.sounds.enabled = not self.sounds.enabled
@@ -375,12 +460,11 @@ class App:
         title.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
         mark = tk.Canvas(title, width=50, height=50, bg=SURFACE, highlightthickness=0, bd=0)
         mark.pack(side="left", padx=(0, 13))
-        pill(mark, 1, 1, 49, 49, 14, fill="#352b58")
+        mark.create_rectangle(1, 1, 48, 48, fill=SIDEBAR, outline=OUTLINE)
         nav_icon(mark, "import", ACCENT, 16, 16)
         headings = tk.Frame(title, bg=SURFACE)
         headings.pack(side="left", anchor="w")
         ttk.Label(headings, text="Импорт из Telegram Desktop", style="PanelTitle.TLabel").pack(anchor="w")
-        ttk.Label(headings, text="История публикаций, подписи и вложения", style="Muted.Panel.TLabel").pack(anchor="w")
 
         ttk.Label(
             panel,
@@ -425,31 +509,45 @@ class App:
         feedback.pack_forget()
 
     def download_tab(self, page):
-        page.columnconfigure(1, weight=1)
+        panel = ttk.Frame(page, style="Panel.TFrame", padding=(20, 15))
+        panel.pack(fill="x", pady=(0, 12))
+        panel.columnconfigure(1, weight=1)
+        ttk.Label(panel, text="Канал Telegram", style="PanelTitle.TLabel").grid(
+            row=0, column=0, columnspan=3, sticky="w", pady=(0, 10),
+        )
         for row, label, variable in (
-            (0, "Канал", self.channel), (2, "API ID", self.api_id), (3, "API Hash", self.api_hash)
+            (1, "Канал", self.channel), (3, "API ID", self.api_id), (4, "API Hash", self.api_hash),
         ):
-            ttk.Label(page, text=label).grid(row=row, column=0, sticky="w", padx=(0, 16), pady=5)
-            ttk.Entry(page, textvariable=variable, show="•" if row == 3 else "").grid(
-                row=row, column=1, sticky="ew", pady=5
+            ttk.Label(panel, text=label, style="Panel.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 16), pady=4,
             )
-        self.button(page, "Мои каналы…", self.list_channels).grid(row=0, column=2, sticky="ew", padx=(8, 0))
-        ttk.Label(page, text="Имя @канала, ссылка t.me или ID", style="Muted.TLabel").grid(
-            row=1, column=1, sticky="w", pady=(0, 12)
+            ttk.Entry(panel, textvariable=variable, show="•" if row == 4 else "").grid(
+                row=row, column=1, sticky="ew", pady=4,
+            )
+        self.button(panel, "Мои каналы…", self.list_channels).grid(row=1, column=2, sticky="ew", padx=(8, 0))
+        ttk.Label(panel, text="@имя, ссылка t.me или ID", style="Muted.Panel.TLabel").grid(
+            row=2, column=1, sticky="w", pady=(0, 8),
         )
-        self.button(page, "Получить API ID и Hash", lambda: webbrowser.open("https://my.telegram.org/apps")).grid(
-            row=2, column=2, rowspan=2, sticky="ew", padx=(8, 0)
+        self.button(panel, "Получить API ID и Hash", lambda: webbrowser.open("https://my.telegram.org/apps")).grid(
+            row=3, column=2, rowspan=2, sticky="ew", padx=(8, 0),
         )
-        controls = ttk.Frame(page)
-        controls.grid(row=4, column=0, columnspan=3, sticky="ew", pady=16)
+        controls = tk.Frame(panel, bg=SURFACE)
+        controls.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(11, 0))
         self.button(controls, "Скачать / обновить", self.download, accent=True).pack(side="left")
-        self.button(controls, "Открыть публикации", self.open_publications).pack(side="left", padx=8)
-        ttk.Checkbutton(controls, text="Искать дубликаты после выгрузки", variable=self.auto_scan).pack(side="left", padx=8)
+        self.button(controls, "Публикации", self.open_publications).pack(side="left", padx=8)
+        ttk.Checkbutton(
+            panel, text="Искать дубликаты после выгрузки", variable=self.auto_scan,
+        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        self.log = tk.Text(page, state="disabled", height=8, wrap="word", bg=SURFACE,
-                           fg=INK, relief="flat", padx=10, pady=9)
-        self.log.grid(row=5, column=0, columnspan=3, sticky="nsew")
-        page.rowconfigure(5, weight=1)
+        log_panel = ttk.Frame(page, style="Panel.TFrame", padding=(12, 8))
+        log_panel.pack(fill="both", expand=True)
+        ttk.Label(log_panel, text="Журнал", style="Muted.Panel.TLabel").pack(anchor="w", pady=(0, 7))
+        scrollbar = ttk.Scrollbar(log_panel, orient="vertical")
+        scrollbar.pack(side="right", fill="y")
+        self.log = tk.Text(log_panel, state="disabled", height=6, wrap="word", bg=SIDEBAR,
+                           fg=INK, relief="flat", padx=10, pady=9, yscrollcommand=scrollbar.set)
+        self.log.pack(fill="both", expand=True, side="left")
+        scrollbar.configure(command=self.log.yview)
         self.log_event("После первого входа текущий сеанс Telegram сохраняется на этом компьютере.")
 
     def duplicates_tab(self, page):
@@ -457,14 +555,14 @@ class App:
         controls.pack(fill="x", pady=(0, 8))
         self.button(controls, "Найти дубликаты", self.scan, accent=True).pack(side="left")
         self.button(controls, "Отметить / снять", self.toggle_marks).pack(side="left", padx=6)
-        self.button(controls, "Отметить точные копии", self.mark_exact).pack(side="left")
+        self.button(controls, "Отметить точные", self.mark_exact).pack(side="left")
         self.button(controls, "В корзину", self.send_to_trash).pack(side="right")
         ttk.Label(page, textvariable=self.summary, style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
 
         split = ttk.Panedwindow(page, orient="horizontal")
         split.pack(fill="both", expand=True)
         left = ttk.Frame(split)
-        right = ttk.Frame(split, padding=(12, 2))
+        right = ttk.Frame(split, style="Panel.TFrame", padding=(14, 10))
         split.add(left, weight=3)
         split.add(right, weight=2)
 
@@ -485,10 +583,10 @@ class App:
         self.preview_labels = []
         self.preview_names = []
         for label in ("Для сравнения", "Выбранный файл"):
-            ttk.Label(right, text=label).pack(anchor="w", pady=(4, 0))
-            caption = ttk.Label(right, text="—", style="Muted.TLabel", wraplength=310)
+            ttk.Label(right, text=label, style="Panel.TLabel").pack(anchor="w", pady=(4, 1))
+            caption = ttk.Label(right, text="—", style="Muted.Panel.TLabel", wraplength=310)
             caption.pack(anchor="w")
-            picture = ttk.Label(right, text="", anchor="center")
+            picture = ttk.Label(right, text="", anchor="center", background=STAGE)
             picture.pack(fill="both", expand=True)
             self.preview_labels.append(picture)
             self.preview_names.append(caption)
@@ -519,6 +617,7 @@ class App:
             "directory": self.directory.get(), "channel": self.channel.get(),
             "api_id": self.api_id.get(), "api_hash": self.api_hash.get(), "last_folder": self.last_folder,
             "auto_scan": self.auto_scan.get(), "sounds": self.sounds.enabled,
+            "fullscreen": self.window.archive_fullscreen,
         }, ensure_ascii=False, indent=2))
         if os.name != "nt":
             CONFIG.chmod(0o600)

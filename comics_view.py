@@ -29,7 +29,7 @@ class ComicsView:
         panes = ttk.Panedwindow(page, orient="horizontal")
         panes.pack(fill="both", expand=True)
         library = ttk.Frame(panes)
-        editor = ttk.Frame(panes, padding=(14, 0, 0, 0))
+        editor = ttk.Frame(panes, style="Panel.TFrame", padding=(14, 10))
         panes.add(library, weight=1)
         panes.add(editor, weight=3)
         self.catalog = ttk.Treeview(library, columns=("count",), selectmode="browse")
@@ -39,7 +39,7 @@ class ComicsView:
         self.tree_in(library, self.catalog)
         self.catalog.bind("<<TreeviewSelect>>", self.select)
 
-        ttk.Label(editor, textvariable=self.title, style="Muted.TLabel").pack(anchor="w", pady=(0, 7))
+        ttk.Label(editor, textvariable=self.title, style="PanelTitle.TLabel").pack(anchor="w", pady=(0, 10))
         list_frame = ttk.Frame(editor)
         list_frame.pack(fill="both", expand=True)
         self.pages = ttk.Treeview(list_frame, columns=("file",), selectmode="browse")

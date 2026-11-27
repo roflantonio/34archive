@@ -35,6 +35,7 @@ def main():
     browser, ffmpeg = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
     window = tk.Tk()
     window.geometry("980x670")
+    window.attributes("-fullscreen", True)
     frame = tk.Frame(window)
     frame.pack(fill="both", expand=True)
     window.update()
