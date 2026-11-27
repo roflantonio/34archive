@@ -22,10 +22,24 @@ class ComicsView:
 
         bar = ttk.Frame(page)
         bar.pack(fill="x", pady=(0, 12))
-        app.button(bar, "Создать комикс", self.create, accent=True).pack(side="left")
-        app.button(bar, "Добавить страницы…", self.add_from_disk).pack(side="left", padx=8)
-        app.button(bar, "Удалить комикс…", self.delete_comic).pack(side="right")
-        app.button(bar, "Читать", self.read).pack(side="right", padx=8)
+        create = app.button(bar, "Создать комикс", self.create, accent=True)
+        add = app.button(bar, "Добавить страницы…", self.add_from_disk)
+        read = app.button(bar, "Читать", self.read)
+        delete = app.button(bar, "Удалить комикс…", self.delete_comic)
+        create.grid(row=0, column=0, sticky="w")
+        add.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        bar.columnconfigure(2, weight=1)
+
+        def position_actions(event):
+            needed = sum(widget.winfo_reqwidth() for widget in (create, add, read, delete)) + 24
+            if event.width >= needed:
+                read.grid(row=0, column=2, sticky="e", padx=8, pady=0)
+                delete.grid(row=0, column=3, sticky="e", padx=0, pady=0)
+            else:
+                read.grid(row=1, column=0, sticky="w", padx=0, pady=(6, 0))
+                delete.grid(row=1, column=1, sticky="w", padx=(8, 0), pady=(6, 0))
+
+        bar.bind("<Configure>", position_actions)
 
         panes = ttk.Panedwindow(page, orient="horizontal")
         panes.pack(fill="both", expand=True)

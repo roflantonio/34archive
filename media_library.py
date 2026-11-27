@@ -170,9 +170,9 @@ def shelf_background():
 
 
 def shelf_layout(width, height):
-    columns = max(1, (width - CARD_GAP) // (196 + CARD_GAP))
+    columns = max(1, (width - CARD_GAP) // (180 + CARD_GAP))
     card_width = max(1, (width - CARD_GAP * (columns + 1)) // columns)
-    card_height = min(235, max(145, round(card_width * 0.77)))
+    card_height = min(235, max(145, round(card_width * 0.75)))
     rows = max(1, (height - CARD_GAP) // (card_height + CARD_GAP))
     return columns, (card_width, card_height), columns * rows
 
@@ -253,13 +253,17 @@ class Gallery:
 
         footer = ttk.Frame(page)
         footer.pack(fill="x", pady=(10, 0))
-        app.button(footer, "Очистить медиатеку…", app.clear_library).pack(side="left")
-        ttk.Button(footer, text="Добавить из архива…", style="Compact.TButton",
+        clear = app.button(footer, "Очистить медиатеку…", app.clear_library)
+        clear.configure(style="Compact.TButton")
+        clear.pack(side="left")
+        ttk.Button(footer, text="Из архива…", style="Compact.TButton",
                    command=app.add_archive_files).pack(side="left", padx=6)
-        self.next_page = ttk.Button(footer, text="Следующая ›", command=lambda: self.change_page(1))
+        self.next_page = ttk.Button(footer, text="›", style="Compact.TButton",
+                                    command=lambda: self.change_page(1))
         self.next_page.pack(side="right")
-        ttk.Label(footer, textvariable=self.counter, width=10, anchor="center").pack(side="right")
-        self.previous_page = ttk.Button(footer, text="‹ Предыдущая", command=lambda: self.change_page(-1))
+        ttk.Label(footer, textvariable=self.counter, anchor="center", padding=(4, 0)).pack(side="right")
+        self.previous_page = ttk.Button(footer, text="‹", style="Compact.TButton",
+                                        command=lambda: self.change_page(-1))
         self.previous_page.pack(side="right")
         self.set_media([])
 
