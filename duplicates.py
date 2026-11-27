@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from storage import CATEGORIES, channel_folders
+from storage import CATEGORIES, channel_folders, is_export_thumbnail
 
 STILL_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".gif"}
 DISTANCE = 6
@@ -44,7 +44,12 @@ def media_paths(root):
             if not category.is_dir() or category.resolve() != category:
                 continue
             for path in category.iterdir():
-                if not path.name.startswith(".") and path.is_file() and path.resolve() == path:
+                if (
+                    not path.name.startswith(".")
+                    and not is_export_thumbnail(folder, path)
+                    and path.is_file()
+                    and path.resolve() == path
+                ):
                     yield path
 
 

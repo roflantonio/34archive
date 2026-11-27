@@ -16,6 +16,7 @@ CATEGORIES = (
 )
 TRASH = ".34archive-trash"
 INDEX = "Публикации.html"
+IMPORTED_CHANNEL_SUFFIX = " (экспорт)"
 BAD_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]')
 
 
@@ -38,6 +39,15 @@ def channel_folders(root):
         for folder in sorted(root.glob("Канал *")):
             if folder.is_dir() and folder.resolve() == folder:
                 yield folder
+
+
+def is_export_thumbnail(folder, path):
+    # Version 1.1 used slot four for Telegram Desktop's generated thumbnails.
+    return (
+        folder.name.endswith(IMPORTED_CHANNEL_SUFFIX)
+        and path.parent.name == "Изображения"
+        and re.match(r"^[0-9]{8,}_4_", path.name) is not None
+    )
 
 
 @contextmanager
@@ -140,6 +150,8 @@ def export_index(folder, db):
             if details:
                 out.write(f"<p>{html.escape(details)}</p>")
             for name in json.loads(files):
+                if is_export_thumbnail(folder, Path(name)):
+                    continue
                 file = contained(folder, name)
                 label = html.escape(file.name)
                 if file.is_file():

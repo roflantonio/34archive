@@ -6,13 +6,15 @@ import time
 from contextlib import closing
 from pathlib import Path, PureWindowsPath
 
-from storage import contained, export_index, open_database, safe_name, save_setting
+from storage import (
+    IMPORTED_CHANNEL_SUFFIX, contained, export_index, is_export_thumbnail,
+    open_database, safe_name, save_setting,
+)
 
 MEDIA_FIELDS = (
     ("photo", "Изображения", "Фото"),
     ("file", None, "Файл"),
     ("contact_vcard", "Документы", "Контакт"),
-    ("thumbnail", "Изображения", "Превью"),
 )
 MEDIA_CATEGORIES = {
     "animation": "GIF",
@@ -121,6 +123,7 @@ def import_post(folder, source_root, db, post, report, check):
     previous = db.execute("SELECT files FROM posts WHERE id = ?", (post_id,)).fetchone()
     files = {} if previous is None else {
         Path(path).name.split("_", 2)[1]: path for path in json.loads(previous[0])
+        if not is_export_thumbnail(folder, Path(path))
     }
     copied = 0
     skipped = []
@@ -131,8 +134,7 @@ def import_post(folder, source_root, db, post, report, check):
         try:
             source = source_file(source_root, post[field])
         except ValueError as error:
-            if field != "thumbnail":
-                skipped.append(f"{label} · {error}")
+            skipped.append(f"{label} · {error}")
             continue
 
         group = category or file_category(post, source)
@@ -165,7 +167,7 @@ def import_channel(source, root, report, check):
     data = read_channel(source)
     check()
     channel_id = data["id"]
-    folder = contained(root, f"Канал {channel_id} (экспорт)")
+    folder = contained(root, f"Канал {channel_id}{IMPORTED_CHANNEL_SUFFIX}")
     folder.mkdir(parents=True, exist_ok=True)
     posts = files = skipped_posts = 0
     messages = data["messages"]

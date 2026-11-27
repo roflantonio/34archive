@@ -18,19 +18,20 @@ from telethon import errors
 
 import desktop_import
 import duplicates
+import media_library
 import telegram_archive as telegram
+from appearance import FONT, INK, MUTED, SIDEBAR, SURFACE, Navigation, Sounds, apply_theme
 from storage import (
-    INDEX, archive_lock, atomic_text, purge_files, put_in_trash, refresh_indexes,
+    INDEX, archive_lock, atomic_text, channel_folders, purge_files, put_in_trash, refresh_indexes,
     restore_files, trash_entries,
 )
 
 DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "34archive"
 CONFIG = DATA / "settings.json"
-INK = "#182c44"
-MUTED = "#4f677e"
-BG = "#f0f5fa"
-SURFACE = "#ffffff"
-ACCENT = "#2161a5"
+PLAYABLE = {
+    ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".wmv", ".3gp",
+    ".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".opus", ".flac", ".wma",
+}
 
 
 class Stopped(Exception):
@@ -85,6 +86,10 @@ class App:
         self.result_root = None
         self.trash_root = None
         self.scan_after_task = False
+        self.gallery_root = None
+        self.gallery_dirty = True
+        self.active_page = None
+        self.sounds = Sounds(self.config.get("sounds", True))
         self.last_folder = self.config.get("last_folder", "")
         self.groups = []
         self.rows = {}
@@ -100,6 +105,8 @@ class App:
         self.api_hash = tk.StringVar(value=self.config.get("api_hash", ""))
         self.auto_scan = tk.BooleanVar(value=self.config.get("auto_scan", True))
         self.status = tk.StringVar(value="Готово")
+        self.page_title = tk.StringVar()
+        self.sound_label = tk.StringVar(value=self.sound_text())
         self.summary = tk.StringVar(value="Запустите поиск в папке архива.")
         self.import_summary = tk.StringVar()
         self.trash_summary = tk.StringVar(value="Обновите список файлов в корзине.")
@@ -114,59 +121,135 @@ class App:
 
     def build(self):
         self.window.title("34archive — архив Telegram")
-        self.window.geometry("1050x705")
-        self.window.minsize(860, 610)
-        self.window.configure(background=BG)
-        style = ttk.Style(self.window)
-        style.theme_use("clam")
-        self.window.option_add("*Font", ("Segoe UI" if os.name == "nt" else "DejaVu Sans", 10))
-        style.configure(".", background=BG, foreground=INK)
-        style.configure("TButton", padding=(11, 7))
-        style.configure("Accent.TButton", background=ACCENT, foreground="white", bordercolor=ACCENT)
-        style.map("Accent.TButton", background=[("disabled", "#a4b3c2"), ("active", "#174b83")],
-                  foreground=[("disabled", "white")])
-        style.configure("Title.TLabel", font=("Segoe UI" if os.name == "nt" else "DejaVu Sans", 25, "bold"))
-        style.configure("Muted.TLabel", foreground=MUTED)
-        style.configure("TEntry", fieldbackground=SURFACE, padding=6)
-        style.configure("TNotebook.Tab", padding=(15, 8))
-        style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, rowheight=25)
-        style.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", "white")])
+        self.window.geometry("1195x770")
+        self.window.minsize(1000, 650)
+        apply_theme(self.window)
 
-        layout = ttk.Frame(self.window, padding=(22, 15))
-        layout.pack(fill="both", expand=True)
-        header = ttk.Frame(layout)
-        header.pack(fill="x", pady=(0, 12))
-        ttk.Label(header, text="34archive", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, text="Локальный архив Telegram", style="Muted.TLabel").pack(side="left", padx=14)
+        self.navigation = Navigation(self.window, self.show_page)
+        self.navigation.frame.pack(side="left", fill="y")
+        sound_toggle = tk.Button(
+            self.navigation.frame, textvariable=self.sound_label, command=self.toggle_sound,
+            bg=SIDEBAR, fg=MUTED, activebackground=SURFACE, activeforeground=INK,
+            anchor="w", padx=11, pady=7, bd=0, relief="flat", cursor="hand2",
+            highlightthickness=1, highlightbackground=SIDEBAR,
+        )
+        sound_toggle.pack(side="bottom", fill="x", padx=13, pady=15)
 
+        layout = ttk.Frame(self.window, padding=(21, 15))
+        layout.pack(side="left", fill="both", expand=True)
+
+        ttk.Label(layout, textvariable=self.page_title, font=(FONT, 23, "bold")).pack(
+            anchor="w", pady=(0, 12)
+        )
         directory = ttk.Frame(layout)
-        directory.pack(fill="x", pady=(0, 12))
-        ttk.Label(directory, text="Папка архива").pack(side="left", padx=(0, 12))
-        ttk.Entry(directory, textvariable=self.directory).pack(side="left", fill="x", expand=True)
+        directory.pack(fill="x", pady=(0, 13))
+        ttk.Label(directory, text="Папка архива", style="Muted.TLabel").pack(side="left", padx=(0, 11))
+        entry = ttk.Entry(directory, textvariable=self.directory)
+        entry.pack(side="left", fill="x", expand=True)
+        entry.bind("<Return>", lambda _: self.refresh_gallery() if self.active_page == "gallery" else None)
         self.button(directory, "Выбрать…", self.choose_folder).pack(side="left", padx=6)
-        self.button(directory, "Открыть", self.open_root).pack(side="left")
+        self.button(directory, "Открыть папку", self.open_root).pack(side="left")
 
-        self.tabs = ttk.Notebook(layout)
-        self.tabs.pack(fill="both", expand=True)
-        for name, method in (
-            ("Импорт из Telegram Desktop", self.import_tab),
-            ("Прямая выгрузка", self.download_tab),
-            ("Дубликаты", self.duplicates_tab),
-            ("Корзина", self.trash_tab),
+        body = ttk.Frame(layout)
+        body.pack(fill="both", expand=True)
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
+
+        self.pages = {}
+        for key, label, icon, method in (
+            ("gallery", "Медиатека", "▦", self.gallery_tab),
+            ("import", "Импорт", "⇩", self.import_tab),
+            ("download", "Выгрузка", "↻", self.download_tab),
+            ("duplicates", "Дубликаты", "▣", self.duplicates_tab),
+            ("trash", "Корзина", "⊟", self.trash_tab),
         ):
-            page = ttk.Frame(self.tabs, padding=16)
-            self.tabs.add(page, text=name)
+            self.navigation.add(key, label, icon)
+            page = ttk.Frame(body)
+            page.grid(row=0, column=0, sticky="nsew")
+            page.grid_remove()
+            self.pages[key] = (page, label)
             method(page)
-        if self.api_id.get() and self.api_hash.get():
-            self.tabs.select(self.download_page)
 
         footer = ttk.Frame(layout)
-        footer.pack(fill="x", pady=(9, 0))
-        ttk.Label(footer, textvariable=self.status, style="Muted.TLabel", wraplength=730).pack(side="left")
+        footer.pack(fill="x", pady=(10, 0))
+        ttk.Label(footer, textvariable=self.status, style="Muted.TLabel", wraplength=550).pack(side="left")
         self.stop_button = ttk.Button(footer, text="Остановить", command=self.stop, state="disabled")
         self.stop_button.pack(side="right")
-        self.progress = ttk.Progressbar(footer, mode="determinate", length=135, maximum=100)
+        self.progress = ttk.Progressbar(footer, mode="determinate", length=110, maximum=100)
         self.progress.pack(side="right", padx=(12, 8))
+
+        try:
+            has_archive = next(channel_folders(self.root()), None) is not None
+        except (OSError, ValueError):
+            has_archive = False
+        self.show_page("import")
+        if has_archive:
+            self.window.after_idle(self.show_page, "gallery")
+
+    def gallery_tab(self, page):
+        self.gallery = media_library.Gallery(
+            page, self.button, self.refresh_gallery, lambda: self.show_page("import"),
+            self.open_media, self.sounds,
+        )
+
+    def show_page(self, key):
+        previous = self.active_page
+        if previous != key:
+            if previous is not None:
+                self.pages[previous][0].grid_remove()
+                self.sounds.play("select")
+            page, title = self.pages[key]
+            page.grid()
+            self.page_title.set(title)
+            self.navigation.select(key)
+            self.active_page = key
+        if key == "gallery":
+            try:
+                if self.gallery_dirty or self.gallery_root != self.root():
+                    self.refresh_gallery()
+            except (OSError, ValueError) as error:
+                self.status.set(explain(error))
+
+    def refresh_gallery(self):
+        if self.busy:
+            self.gallery_dirty = True
+            return
+        try:
+            root = self.root()
+        except (OSError, ValueError) as error:
+            self.status.set(explain(error))
+            return
+
+        self.gallery_dirty = False
+        self.gallery_root = root
+
+        def done(items):
+            self.gallery.set_media(items)
+            self.status.set("Медиатека обновлена")
+
+        self.start("Чтение медиатеки…", lambda: media_library.collect_media(root, self.check), done)
+
+    def open_media(self, item):
+        try:
+            path = item.path
+            if path.resolve() != path or not path.is_file():
+                raise FileNotFoundError("Файл больше не находится в архиве.")
+            supported = path.suffix.lower() in PLAYABLE | duplicates.STILL_EXTENSIONS
+            reveal(path if supported else path.parent)
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Медиатека", explain(error), parent=self.window)
+
+    def sound_text(self):
+        return "Звук включён" if self.sounds.enabled else "Звук выключен"
+
+    def toggle_sound(self):
+        self.sounds.enabled = not self.sounds.enabled
+        self.sound_label.set(self.sound_text())
+        self.sounds.play("select")
+        try:
+            self.save_config()
+        except OSError as error:
+            messagebox.showerror("Настройки", explain(error), parent=self.window)
 
     def import_tab(self, page):
         page.columnconfigure(1, weight=1)
@@ -195,7 +278,6 @@ class App:
         )
 
     def download_tab(self, page):
-        self.download_page = page
         page.columnconfigure(1, weight=1)
         for row, label, variable in (
             (0, "Канал", self.channel), (2, "API ID", self.api_id), (3, "API Hash", self.api_hash)
@@ -224,7 +306,6 @@ class App:
         self.log_event("После первого входа текущий сеанс Telegram сохраняется на этом компьютере.")
 
     def duplicates_tab(self, page):
-        self.duplicates_page = page
         controls = ttk.Frame(page)
         controls.pack(fill="x", pady=(0, 8))
         self.button(controls, "Найти дубликаты", self.scan, accent=True).pack(side="left")
@@ -290,7 +371,7 @@ class App:
         atomic_text(CONFIG, json.dumps({
             "directory": self.directory.get(), "channel": self.channel.get(),
             "api_id": self.api_id.get(), "api_hash": self.api_hash.get(), "last_folder": self.last_folder,
-            "auto_scan": self.auto_scan.get(),
+            "auto_scan": self.auto_scan.get(), "sounds": self.sounds.enabled,
         }, ensure_ascii=False, indent=2))
         if os.name != "nt":
             CONFIG.chmod(0o600)
@@ -299,6 +380,8 @@ class App:
         path = filedialog.askdirectory(parent=self.window, title="Папка архива Telegram")
         if path:
             self.directory.set(path)
+            if self.active_page == "gallery":
+                self.refresh_gallery()
             try:
                 self.save_config()
             except OSError as error:
@@ -383,7 +466,11 @@ class App:
             self.closing = True
             self.stop()
         else:
-            self.window.destroy()
+            self.destroy()
+
+    def destroy(self):
+        self.gallery.close()
+        self.window.destroy()
 
     def poll(self):
         try:
@@ -415,7 +502,7 @@ class App:
                 elif kind == "finish":
                     self.busy = False
                     if self.closing:
-                        self.window.destroy()
+                        self.destroy()
                         return
                     for button in self.buttons:
                         button.state(["!disabled"])
@@ -424,6 +511,8 @@ class App:
                     if self.scan_after_task:
                         self.scan_after_task = False
                         self.window.after_idle(self.scan_automatically)
+                    elif self.active_page == "gallery" and self.gallery_dirty:
+                        self.window.after_idle(self.refresh_gallery)
         except queue.Empty:
             pass
         self.window.after(65, self.poll)
@@ -462,7 +551,9 @@ class App:
         popup.grab_set()
         box = ttk.Frame(popup, padding=12)
         box.pack(fill="both", expand=True)
-        names = tk.Listbox(box, exportselection=False)
+        names = tk.Listbox(
+            box, exportselection=False, bg=SURFACE, fg=INK, selectbackground="#334f6b", selectforeground=INK,
+        )
         scrollbar = ttk.Scrollbar(box, orient="vertical", command=names.yview)
         names.configure(yscrollcommand=scrollbar.set)
         for channel_id, title, username in channels:
@@ -550,6 +641,8 @@ class App:
         self.status.set(summary)
         self.log_event(summary)
         self.log_event(str(folder))
+        self.gallery_dirty = True
+        self.sounds.play("done")
         self.scan_after_task = self.auto_scan.get() and self.root() == folder.parent
 
     def scan_automatically(self):
@@ -572,7 +665,7 @@ class App:
         def done(result):
             self.scanned(result)
             if automatic and self.groups:
-                self.tabs.select(self.duplicates_page)
+                self.show_page("duplicates")
 
         self.start("Поиск файлов архива…", run, done)
 
@@ -700,6 +793,7 @@ class App:
 
     def trashed(self, result):
         root, moved, failures = result
+        self.gallery_dirty = True
         self.scanned((root, [], []))
         self.summary.set("Запустите поиск ещё раз, чтобы обновить результаты.")
         self.status.set(f"В корзину перемещено файлов · {len(moved)}")
@@ -759,6 +853,7 @@ class App:
 
         def done(result):
             remaining, changed, failures = result
+            self.gallery_dirty = True
             self.display_trash(remaining)
             verb = "Удалено" if permanent else "Восстановлено"
             self.status.set(f"{verb} файлов · {len(changed)}")
@@ -774,10 +869,10 @@ class App:
 
 def main():
     window = tk.Tk()
-    App(window)
+    application = App(window)
     if "--smoke-test" in sys.argv:
         window.update()
-        window.destroy()
+        application.destroy()
     else:
         window.mainloop()
 

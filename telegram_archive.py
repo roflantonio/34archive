@@ -174,8 +174,6 @@ def attachments(message, media=None):
         if isinstance(media.webpage.document, types.Document):
             category, name = document_kind(media.webpage.document)
             yield category, name, media.webpage.document
-        if isinstance(media.webpage.photo, types.Photo):
-            yield "Изображения", "превью.jpg", media.webpage.photo
     elif isinstance(media, types.MessageMediaPaidMedia):
         for item in media.extended_media:
             if isinstance(item, types.MessageExtendedMedia):

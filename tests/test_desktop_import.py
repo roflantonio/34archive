@@ -45,6 +45,7 @@ class DesktopImportTests(unittest.TestCase):
     def test_import_categories_text_and_missing_files(self):
         self.media("photos/пейзаж.jpg", b"photo")
         self.media("video_files/clip.mp4", b"video")
+        cover = self.media("video_files/clip.mp4_thumb.jpg", b"auto-generated thumbnail")
         self.media("video_files/loop.mp4", b"animation")
         self.media("voice_messages/sound.ogg", b"voice")
         self.media("files/readme.zip", b"document")
@@ -52,7 +53,8 @@ class DesktopImportTests(unittest.TestCase):
         self.write_export([
             {"id": 1, "photo": "photos/пейзаж.jpg",
              "text": ["Подпись ", {"type": "bold", "text": "<фото>"}]},
-            {"id": 2, "file": "video_files/clip.mp4", "media_type": "video_file"},
+            {"id": 2, "file": "video_files/clip.mp4", "media_type": "video_file",
+             "thumbnail": "video_files/clip.mp4_thumb.jpg"},
             {"id": 3, "file": "video_files/loop.mp4", "media_type": "animation"},
             {"id": 4, "file": "voice_messages/sound.ogg", "media_type": "voice_message"},
             {"id": 5, "file": "files/readme.zip"},
@@ -74,6 +76,8 @@ class DesktopImportTests(unittest.TestCase):
         self.assertIn("Подпись &lt;фото&gt;", index)
         self.assertIn("Telegram Desktop пропустил при экспорте", index)
         self.assertTrue((self.export / "photos/пейзаж.jpg").exists())
+        self.assertTrue(cover.is_file())
+        self.assertNotIn("clip.mp4_thumb.jpg", index)
 
     def test_reimport_keeps_trash_and_can_fill_previously_missing_files(self):
         first = self.media("video_files/clip.mp4", b"identical content")
