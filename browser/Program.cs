@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -192,13 +193,14 @@ namespace ArchiveBrowser
             var fake = new RecordedBot();
             using (var uploader = new TelegramUploader(fake))
             {
-                Assert((await uploader.Send(new BotSettings(), image, null, CancellationToken.None)) != null,
+                Assert((await uploader.Send(new BotSettings(), image, CancellationToken.None)) != null,
                        "local fallback without token");
                 Assert(fake.Requests == 0, "no outbound request without token");
-                Assert((await uploader.Send(settings, image, null, CancellationToken.None)) == null, "confirmed upload");
+                Assert((await uploader.Send(settings, image, CancellationToken.None)) == null, "confirmed upload");
                 Assert(fake.Method == "/bot100000:synthetic_token_for_unit_test/sendPhoto", "upload route");
+                Assert(fake.Fields.SequenceEqual(new[] { "chat_id", "photo" }), "photo upload has no caption");
                 fake.Fail = true;
-                Assert((await uploader.Send(settings, image, null, CancellationToken.None)).Contains("11 с"), "retry interval");
+                Assert((await uploader.Send(settings, image, CancellationToken.None)).Contains("11 с"), "retry interval");
                 string archive = Path.Combine(directory, "archive");
                 var media = new RecordedMedia();
                 using (var client = new Rule34Client(media))
@@ -213,6 +215,8 @@ namespace ArchiveBrowser
                     Assert(success.Contains("отправлено") && media.Requests == 1 &&
                            Directory.GetFiles(collection.PendingPath, "*.mp4", SearchOption.AllDirectories).Length == 0,
                            "confirmed upload moves the file without re-downloading");
+                    Assert(fake.Fields.SequenceEqual(new[] { "chat_id", "video" }),
+                           "collection sends the video without including the post URL");
                     int before = fake.Requests;
                     await collection.Add(post, settings, _ => { }, CancellationToken.None);
                     Assert(fake.Requests == before, "re-adding a confirmed file does not re-upload");
@@ -230,12 +234,15 @@ namespace ArchiveBrowser
         {
             public int Requests { get; private set; }
             public string Method { get; private set; }
+            public string[] Fields { get; private set; }
             public bool Fail { get; set; }
 
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
                 Requests++;
                 Method = request.RequestUri.AbsolutePath;
+                Fields = ((MultipartFormDataContent)request.Content)
+                    .Select(part => part.Headers.ContentDisposition.Name.Trim('"')).ToArray();
                 return Task.FromResult(new HttpResponseMessage(Fail ? (HttpStatusCode)429 : HttpStatusCode.OK)
                 {
                     Content = new StringContent(Fail

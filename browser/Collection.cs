@@ -33,7 +33,7 @@ namespace ArchiveBrowser
             };
         }
 
-        public async Task<string> Send(BotSettings settings, string path, string caption, CancellationToken stop)
+        public async Task<string> Send(BotSettings settings, string path, CancellationToken stop)
         {
             if (!settings.Configured)
                 return "Настройте бота, чтобы отправлять файлы в Telegram.";
@@ -52,8 +52,6 @@ namespace ArchiveBrowser
             using (var file = File.OpenRead(path))
             {
                 form.Add(new StringContent(settings.Chat), "chat_id");
-                if (!string.IsNullOrEmpty(caption))
-                    form.Add(new StringContent(caption), "caption");
                 var payload = new StreamContent(file);
                 payload.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
                 form.Add(payload, field, Path.GetFileName(path));
@@ -174,7 +172,7 @@ namespace ArchiveBrowser
                 {
                     if (bot.Configured)
                         status("Файл на ПК. Отправка в Telegram…");
-                    string problem = await uploader.Send(bot, local, post.Id > 0 ? post.Address : null, stop);
+                    string problem = await uploader.Send(bot, local, stop);
                     if (problem != null)
                         return "Сохранено в «Нету в ТГК». " + problem;
                     BrowserStorage.Atomic(receipt, Encoding.UTF8.GetBytes(DateTime.UtcNow.ToString("O")));
