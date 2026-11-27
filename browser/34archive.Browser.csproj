@@ -18,5 +18,6 @@
     <Reference Include="System.Windows.Forms" />
     <Content Include="player/**/*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="web/rule34-logo.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="web/feed-scroll.js" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

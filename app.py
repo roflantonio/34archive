@@ -19,6 +19,7 @@ from telethon import errors
 
 import comics
 import desktop_import
+import desktop_shortcut
 import duplicates
 import media_library
 import media_tools
@@ -235,12 +236,21 @@ class App:
 
         actions = tk.Frame(parent, bg=SIDEBAR)
         actions.pack(side="bottom", fill="x")
+        if sys.platform == "win32" and getattr(sys, "frozen", False):
+            self.button(actions, "Ярлык на рабочем столе", self.create_desktop_shortcut).pack(fill="x", pady=(0, 6))
         self.button(actions, "Папка архива…", self.choose_folder).pack(fill="x", pady=(0, 6))
         controls = tk.Frame(actions, bg=SIDEBAR)
         controls.pack(fill="x")
         ttk.Button(controls, textvariable=self.sound_label, command=self.toggle_sound,
                    style="Compact.TButton").pack(side="left", fill="x", expand=True, padx=(0, 4))
         ttk.Button(controls, text="Выход", command=self.close, style="Compact.TButton").pack(side="right")
+
+    def create_desktop_shortcut(self):
+        self.start(
+            "Обновление ярлыка…",
+            lambda: desktop_shortcut.create(Path(sys.executable), APP_ICON, DATA),
+            lambda _: self.status.set("Ярлык 34archive с новым значком готов на рабочем столе."),
+        )
 
     def tick_clock(self):
         self.clock_label.set(datetime.now().strftime("%d.%m   %H:%M"))

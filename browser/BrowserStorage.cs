@@ -11,13 +11,22 @@ namespace ArchiveBrowser
 {
     public sealed class TabData
     {
-        internal string FeedScrollKey { get; } = Guid.NewGuid().ToString("N");
-        internal string PreviousFeedScrollKey { get; set; }
+        internal Dictionary<string, FeedPosition> FeedPositions { get; } = new Dictionary<string, FeedPosition>();
+        internal TabData FeedSourceTab { get; set; }
         public string Address { get; set; } = BrowserPolicy.Home;
         public string Title { get; set; } = "";
         public string Feed { get; set; } = "";
         public List<string> Back { get; set; } = new List<string>();
         public List<string> Forward { get; set; } = new List<string>();
+    }
+
+    internal sealed class FeedPosition
+    {
+        public string Page { get; set; }
+        public double X { get; set; }
+        public double Y { get; set; }
+        public long Post { get; set; }
+        public double Offset { get; set; }
     }
 
     public sealed class TabGroup

@@ -110,7 +110,7 @@ namespace ArchiveBrowser
         private const string FixtureImage = "https://rule34.xxx/test-image.jpg";
         internal const int FixtureScroll = 1077;
         private static readonly string Feed = "<!doctype html><html><head><title>Rule34 fixture</title>" +
-            "<style>body{min-height:3200px}#post-list{display:flex}.sidebar{width:180px}" +
+            "<style>#post-list{display:flex}.sidebar{width:180px}" +
             ".postListSidebarRight{width:170px}.thumb{display:block;width:200px;height:200px}</style></head>" +
             "<body><main id='embedded-source'>Rule34 fixture</main>" +
             "<div id='post-list'><div class='sidebar'>Tags</div><div class='content'><div class='image-list'>" +
@@ -118,7 +118,9 @@ namespace ArchiveBrowser
             string.Concat(Enumerable.Repeat("<span class='thumb'>Preview</span>", 11)) +
             "</div></div><span><div class='postListSidebarRight'></div></span></div>" +
             "<video id='fixture-video'></video>" +
-            "<script>addEventListener('message',e=>{if(e.origin==='https://widget.example')window.fixtureFrame=e.data;});" +
+            "<script>Object.defineProperty(window,'sessionStorage',{get(){throw new Error('Storage disabled');}});" +
+            "addEventListener('load',()=>{setTimeout(()=>document.body.style.minHeight='3200px',350);});" +
+            "addEventListener('message',e=>{if(e.origin==='https://widget.example')window.fixtureFrame=e.data;});" +
             "fetch('" + ExternalApi + "').then(r=>r.json()).then(r=>window.fixtureApi=r.result).catch(()=>{});</script>" +
             "<script src='" + ExternalScript + "'></script><script src='" + AdScript + "'></script>" +
             "<iframe src='" + ExternalFrame + "'></iframe></body></html>";

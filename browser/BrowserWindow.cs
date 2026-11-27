@@ -52,6 +52,18 @@ namespace ArchiveBrowser
                 if (event.target instanceof HTMLVideoElement) loop(event.target);
             }, true);
         })()";
+        private const string MiddleClickWindow = "34archive-middle-click";
+        private const string MiddleClickScript = @"(() => {
+            if (window !== window.top) return;
+            document.addEventListener('auxclick', event => {
+                if (!event.isTrusted || event.button !== 1 || !(event.target instanceof Element)) return;
+                const link = event.target.closest('a[href]');
+                if (!link || link.hasAttribute('download') || link.protocol !== 'https:') return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                window.open(link.href, '" + MiddleClickWindow + @"');
+            }, true);
+        })()";
         private const string ImageViewScript = @"((mode, reveal) => {
             const image = document.getElementById('image') ||
                 (document.contentType.startsWith('image/') ? document.querySelector('img') : null);
@@ -82,17 +94,6 @@ namespace ArchiveBrowser
                 if (reveal) frame.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
             }
             return true;
-        })";
-        private const string FeedScrollScript = @"((tab, previousTab) => {
-            const key = id => '34archive:scroll:' + id + ':' + location.pathname + location.search;
-            try {
-                const point = JSON.parse(sessionStorage.getItem(key(previousTab || tab)));
-                if (Array.isArray(point) && point.length === 2 && point.every(Number.isFinite))
-                    window.scrollTo({left: point[0], top: point[1], behavior: 'instant'});
-            } catch {}
-            window.addEventListener('pagehide', () => {
-                try { sessionStorage.setItem(key(tab), JSON.stringify([window.scrollX, window.scrollY])); } catch {}
-            }, {once: true});
         })";
         private const string MediaScript = @"(() => {
             const video = document.querySelector('video');
@@ -125,6 +126,8 @@ namespace ArchiveBrowser
         private DockedWindow docking;
         private TabData navigating;
         private ulong navigationId;
+        private string feedScrollScript;
+        private (TabData Tab, string Url, string Key) feedDocument;
         private Button backwards;
         private Button forwards;
         private Button collect;
@@ -329,19 +332,24 @@ namespace ArchiveBrowser
                 Core.Settings.AreDefaultContextMenusEnabled = false;
                 Core.Settings.AreDevToolsEnabled = false;
                 Core.Settings.AreHostObjectsAllowed = false;
-                Core.Settings.IsWebMessageEnabled = false;
+                Core.Settings.IsWebMessageEnabled = true;
                 Core.Settings.IsStatusBarEnabled = false;
                 Core.Settings.IsSwipeNavigationEnabled = false;
                 Core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Light;
                 Core.NavigationStarting += OnNavigationStarting;
                 Core.NavigationCompleted += OnNavigationCompleted;
+                Core.DOMContentLoaded += TrackFeedScroll;
+                Core.WebMessageReceived += RememberFeedScroll;
                 Core.FrameNavigationStarting += (_, e) => e.Cancel = !BrowserPolicy.CanOpenFrame(e.Uri, e.IsUserInitiated);
                 Core.NewWindowRequested += (_, e) =>
                 {
                     e.Handled = true;
                     string target = BrowserPolicy.ParseAddress(e.Uri);
                     if (e.IsUserInitiated && target != null)
-                        BeginInvoke(new Action(() => OpenTab(target)));
+                    {
+                        bool activate = e.Name != MiddleClickWindow;
+                        BeginInvoke(new Action(() => OpenTab(target, activate)));
+                    }
                 };
                 Core.DownloadStarting += (_, e) => { e.Cancel = true; e.Handled = true; };
                 Core.LaunchingExternalUriScheme += (_, e) => e.Cancel = true;
@@ -370,6 +378,8 @@ namespace ArchiveBrowser
                     "document.addEventListener('DOMContentLoaded',()=>{const style=document.createElement('style');" +
                     "style.textContent=" + css + ";document.head?.append(style);});");
                 await Core.AddScriptToExecuteOnDocumentCreatedAsync(VideoRepeatScript);
+                await Core.AddScriptToExecuteOnDocumentCreatedAsync(MiddleClickScript);
+                feedScrollScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web", "feed-scroll.js"));
                 OpenCurrent();
             }
             catch (Exception error)
@@ -398,7 +408,7 @@ namespace ArchiveBrowser
                 }
                 return;
             }
-            if (!e.IsRedirected && e.IsUserInitiated && Tab.Address != target)
+            if (!e.IsRedirected && Tab.Address != target)
             {
                 Push(Tab.Back, Tab.Address);
                 Tab.Forward.Clear();
@@ -438,12 +448,7 @@ namespace ArchiveBrowser
                     Tab.Feed = url;
                 SaveWorkspace();
                 if (BrowserPolicy.IsFeed(url))
-                {
-                    await RestoreFeedScroll(Tab);
-                    if (e.NavigationId != navigationId || !ReferenceEquals(navigating, Tab))
-                        return;
                     await ApplyMarkers();
-                }
                 else if (workspace.FitImages &&
                          (id > 0 || BrowserPolicy.MediaExtension(url) != null))
                     await ApplyImageView("fit", reveal: true);
@@ -487,6 +492,14 @@ namespace ArchiveBrowser
                     throw new InvalidOperationException("Selecting 4:3 did not switch away from persistent fit mode.");
                 await ToggleFit();
                 smokeStep = 2;
+                if (!backwards.Enabled)
+                    throw new InvalidOperationException("The browser did not keep the feed in its back history.");
+                backwards.PerformClick();
+                return;
+            }
+            if (smokeStep == 3 && url == Tests.FixturePost)
+            {
+                smokeStep = 4;
                 await AddToCollection();
                 return;
             }
@@ -494,8 +507,16 @@ namespace ArchiveBrowser
                 throw new InvalidOperationException("Unexpected fixture URL: " + url);
             if (smokeStep == 2)
             {
-                string restored = await Core.ExecuteScriptAsync("window.scrollY === " + Tests.FixtureScroll +
-                    " && document.querySelector('#fixture-post .archive-mark')?.textContent === 'Сохранено'");
+                if (await WaitForScript("window.scrollY === " + Tests.FixtureScroll, "true") != "true")
+                    throw new InvalidOperationException("Back did not restore the feed after its layout changed.");
+                smokeStep = 3;
+                await OpenFixturePost(Tests.FixtureScroll + 200);
+                return;
+            }
+            if (smokeStep == 4)
+            {
+                string restored = await WaitForScript("window.scrollY === " + (Tests.FixtureScroll + 200) +
+                    " && document.querySelector('#fixture-post .archive-mark')?.textContent === 'Сохранено'", "true");
                 if (restored != "true")
                     throw new InvalidOperationException("Saving media did not restore the original feed position and mark the post.");
                 smokeReachedSite = true;
@@ -503,23 +524,58 @@ namespace ArchiveBrowser
                 return;
             }
 
-            string result = await Core.ExecuteScriptAsync(Tests.ReadResult);
-            for (int attempt = 0; attempt < 20 && result != Tests.ExpectedResult; attempt++)
-            {
-                await Task.Delay(75);
-                result = await Core.ExecuteScriptAsync(Tests.ReadResult);
-            }
+            string result = await WaitForScript(Tests.ReadResult, Tests.ExpectedResult);
             if (result != Tests.ExpectedResult || await Core.ExecuteScriptAsync(Tests.CheckFeed) != "true")
                 throw new InvalidOperationException("Unexpected browser fixture state: " + result);
             await Core.ExecuteScriptAsync("document.body.append(Object.assign(document.createElement('video'),{id:'late-video'}))");
             if (await Core.ExecuteScriptAsync("document.getElementById('late-video').loop") != "true")
                 throw new InvalidOperationException("Dynamically added browser video did not loop.");
+            await TestMiddleClick();
             await ToggleFit();
             if (!storage.ReadWorkspace().FitImages)
                 throw new InvalidOperationException("Fit mode was not saved.");
+            if (await WaitForScript("document.body.style.minHeight === '3200px'", "true") != "true")
+                throw new InvalidOperationException("The fixture feed did not expand.");
             smokeStep = 1;
-            await Core.ExecuteScriptAsync("window.scrollTo(0," + Tests.FixtureScroll +
+            await OpenFixturePost(Tests.FixtureScroll);
+        }
+
+        private async Task TestMiddleClick()
+        {
+            int tabsBefore = Group.Tabs.Count;
+            TabData origin = Tab;
+            string coordinates = await Core.ExecuteScriptAsync("(() => {" +
+                "const rect = document.getElementById('fixture-post').getBoundingClientRect();" +
+                "return [rect.left + rect.width / 2, rect.top + rect.height / 2];})()");
+            var point = BrowserStorage.Json.Deserialize<double[]>(coordinates);
+            foreach (string type in new[] { "mousePressed", "mouseReleased" })
+            {
+                string input = BrowserStorage.Json.Serialize(new
+                {
+                    type, x = point[0], y = point[1], button = "middle", clickCount = 1
+                });
+                await Core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", input);
+            }
+            for (int attempt = 0; attempt < 20 && Group.Tabs.Count == tabsBefore; attempt++)
+                await Task.Delay(50);
+            if (Group.Tabs.Count != tabsBefore + 1 || Group.Tabs[tabsBefore].Address != Tests.FixturePost ||
+                !ReferenceEquals(origin, Tab) || Core.Source != BrowserPolicy.Home)
+                throw new InvalidOperationException("Middle click did not open the link in a background tab.");
+        }
+
+        private Task OpenFixturePost(int scroll) =>
+            Core.ExecuteScriptAsync("window.dispatchEvent(new WheelEvent('wheel'));window.scrollTo(0," + scroll +
                 ");setTimeout(() => document.getElementById('fixture-post').click(), 0);");
+
+        private async Task<string> WaitForScript(string script, string expected)
+        {
+            string result = await Core.ExecuteScriptAsync(script);
+            for (int attempt = 0; attempt < 30 && result != expected; attempt++)
+            {
+                await Task.Delay(75);
+                result = await Core.ExecuteScriptAsync(script);
+            }
+            return result;
         }
 
         private void EnsureTab()
@@ -616,18 +672,23 @@ namespace ArchiveBrowser
             SaveAndOpen();
         }
 
-        private void OpenTab(string target)
+        private void OpenTab(string target, bool activate = true)
         {
             var next = new TabData { Address = target };
             if (BrowserPolicy.IsFeed(Tab.Feed) &&
                 (BrowserPolicy.PostId(target) > 0 || BrowserPolicy.MediaExtension(target) != null))
             {
                 next.Feed = Tab.Feed;
-                next.PreviousFeedScrollKey = Tab.PreviousFeedScrollKey ?? Tab.FeedScrollKey;
+                next.FeedSourceTab = Tab.FeedSourceTab ?? Tab;
             }
             Group.Tabs.Add(next);
-            Group.ActiveTab = Group.Tabs.Count - 1;
-            SaveAndOpen();
+            if (activate)
+            {
+                Group.ActiveTab = Group.Tabs.Count - 1;
+                SaveAndOpen();
+            }
+            else
+                SaveWorkspace();
         }
 
         private void History(List<string> from, List<string> to)
@@ -766,13 +827,68 @@ namespace ArchiveBrowser
                 });})()");
         }
 
-        private Task RestoreFeedScroll(TabData tab)
+        private async void TrackFeedScroll(object sender, CoreWebView2DOMContentLoadedEventArgs e)
         {
-            string keys = BrowserStorage.Json.Serialize(tab.FeedScrollKey) + "," +
-                BrowserStorage.Json.Serialize(tab.PreviousFeedScrollKey);
-            tab.PreviousFeedScrollKey = null;
-            return Core.ExecuteScriptAsync(FeedScrollScript + "(" + keys + ")");
+            if (closing || e.NavigationId != navigationId || !ReferenceEquals(navigating, Tab))
+                return;
+            string url = BrowserPolicy.ParseAddress(Core.Source);
+            if (!BrowserPolicy.IsFeed(url))
+                return;
+
+            TabData tab = Tab;
+            TabData previous = tab.FeedSourceTab;
+            tab.FeedSourceTab = null;
+            tab.Feed = url;
+            tab.FeedPositions.TryGetValue(url, out FeedPosition point);
+            if (point == null && previous != null)
+                previous.FeedPositions.TryGetValue(url, out point);
+            string key = Guid.NewGuid().ToString("N");
+            feedDocument = (tab, url, key);
+            try
+            {
+                string args = BrowserStorage.Json.Serialize(key) + "," + BrowserStorage.Json.Serialize(point);
+                await Core.ExecuteScriptAsync(feedScrollScript + "(" + args + ")");
+            }
+            catch (Exception error) when (error is InvalidOperationException || error is System.Runtime.InteropServices.COMException)
+            {
+                // Navigation can dispose the old document while the tracker is being assigned.
+            }
         }
+
+        private void RememberFeedScroll(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            var document = feedDocument;
+            if (closing || document.Tab == null || BrowserPolicy.ParseAddress(e.Source) != document.Url)
+                return;
+            try
+            {
+                string json = e.WebMessageAsJson;
+                if (json.Length > 512)
+                    return;
+                FeedPosition point = BrowserStorage.Json.Deserialize<FeedPosition>(json);
+                if (point?.Page != document.Key || !ValidScroll(point.X) || !ValidScroll(point.Y) ||
+                    !ValidScroll(point.Offset) || point.Y < 0 || point.Post < 0)
+                    return;
+
+                var positions = document.Tab.FeedPositions;
+                if (positions.Count >= 60 && !positions.ContainsKey(document.Url))
+                {
+                    using (var oldest = positions.Keys.GetEnumerator())
+                    {
+                        oldest.MoveNext();
+                        positions.Remove(oldest.Current);
+                    }
+                }
+                positions[document.Url] = point;
+            }
+            catch (Exception error) when (error is ArgumentException || error is InvalidOperationException ||
+                error is OverflowException || error is FormatException || error is System.Runtime.InteropServices.COMException)
+            {
+                // Page messages only carry scroll samples for the current feed document.
+            }
+        }
+
+        private static bool ValidScroll(double value) => Math.Abs(value) <= 10000000;
 
         private async Task AddToCollection()
         {
