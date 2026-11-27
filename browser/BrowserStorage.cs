@@ -52,8 +52,8 @@ namespace ArchiveBrowser
                 {
                     if (tab == null)
                         continue;
-                    tab.Address = Rule34Client.NormalizePage(tab.Address);
-                    tab.Feed = Rule34Client.NormalizePage(tab.Feed) ?? "";
+                    tab.Address = BrowserPolicy.ParseAddress(tab.Address);
+                    tab.Feed = BrowserPolicy.ParseAddress(tab.Feed) ?? "";
                     tab.Back = CleanHistory(tab.Back);
                     tab.Forward = CleanHistory(tab.Forward);
                 }
@@ -63,7 +63,7 @@ namespace ArchiveBrowser
         }
 
         private static List<string> CleanHistory(List<string> history) =>
-            (history ?? new List<string>()).Select(Rule34Client.NormalizePage).Where(url => url != null).ToList();
+            (history ?? new List<string>()).Select(BrowserPolicy.ParseAddress).Where(url => url != null).ToList();
     }
 
     public sealed class BotSettings
@@ -74,16 +74,6 @@ namespace ArchiveBrowser
         public bool Configured =>
             Regex.IsMatch(Token ?? "", @"\A[0-9]+:[A-Za-z0-9_-]{18,}\z") &&
             Regex.IsMatch(Chat ?? "", @"\A(?:-?[0-9]+|@[A-Za-z0-9_]{3,})\z");
-    }
-
-    public sealed class Rule34Settings
-    {
-        public string ApiKey { get; set; } = "";
-        public string UserId { get; set; } = "";
-
-        public bool Configured =>
-            Regex.IsMatch(ApiKey ?? "", @"\A[A-Za-z0-9_-]{16,256}\z") &&
-            Regex.IsMatch(UserId ?? "", @"\A[0-9]{1,18}\z");
     }
 
     internal sealed class BrowserStorage
@@ -124,27 +114,6 @@ namespace ArchiveBrowser
         public BotSettings ReadBot() => ReadProtected<BotSettings>("telegram.bin");
 
         public void SaveBot(BotSettings bot) => SaveProtected("telegram.bin", bot.Configured ? bot : null);
-
-        public Rule34Settings ReadRule34() => ReadProtected<Rule34Settings>("rule34.bin");
-
-        public void SaveRule34(Rule34Settings api) => SaveProtected("rule34.bin", api.Configured ? api : null);
-
-        public Rule34Settings PrepareRule34(string seedFile)
-        {
-            Rule34Settings settings = ReadRule34();
-            if (!File.Exists(seedFile))
-                return settings;
-            if (!settings.Configured)
-            {
-                Rule34Settings seed = Json.Deserialize<Rule34Settings>(File.ReadAllText(seedFile));
-                if (seed?.Configured != true)
-                    return settings;
-                SaveRule34(seed);
-                settings = seed;
-            }
-            File.Delete(seedFile);
-            return settings;
-        }
 
         private T ReadProtected<T>(string name) where T : class, new()
         {

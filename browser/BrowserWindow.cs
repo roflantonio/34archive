@@ -3,9 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -14,66 +14,200 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace ArchiveBrowser
 {
-    public sealed class UiCommand
-    {
-        public string Action { get; set; }
-        public string Value { get; set; }
-        public int Index { get; set; }
-    }
-
     internal sealed class BrowserWindow : Form
     {
-        private const string LocalHost = "browser.34archive.invalid";
-        private const string StartPage = "https://" + LocalHost + "/index.html";
-        private readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(15, 21, 34) };
+        private static readonly Color Background = Color.FromArgb(17, 18, 27);
+        private static readonly Color PanelColor = Color.FromArgb(26, 28, 41);
+        private static readonly Color Ink = Color.FromArgb(243, 243, 251);
+        private static readonly Color Accent = Color.FromArgb(182, 163, 255);
+
+        private const string AdsCss = "[id^=ad_],[class~='ad'],[class~='advertisement']," +
+            "[class*='ad-banner'],[id*='popunder'],iframe[src*='ads.']{display:none!important}";
+        private const string MediaScript = @"(() => {
+            const video = document.querySelector('video');
+            const image = document.querySelector('#image');
+            const original = Array.from(document.querySelectorAll('a[href]'))
+              .find(link => /original image/i.test(link.textContent));
+            const file = video?.currentSrc || video?.querySelector('source')?.src ||
+              video?.src || original?.href || image?.src || '';
+            const date = document.body?.innerText.match(/\b(?:Posted|Date)\s*:\s*(\d{4}-\d{2}-\d{2})/);
+            return {Media: file, Date: date ? date[1] : ''};
+        })()";
+
+        private readonly WebView2 web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Background };
+        private readonly ComboBox groups = new ComboBox { Width = 142, DropDownStyle = ComboBoxStyle.DropDownList };
+        private readonly FlowLayoutPanel tabs = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = true };
+        private readonly TextBox address = new TextBox { Dock = DockStyle.Fill };
+        private readonly TextBox tags = new TextBox { Width = 150 };
+        private readonly Label status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft };
         private readonly BrowserStorage storage;
         private readonly WorkspaceData workspace;
-        private readonly Rule34Client site = new Rule34Client();
+        private readonly Rule34Client mediaClient = new Rule34Client();
         private readonly TelegramUploader botClient = new TelegramUploader();
         private readonly CancellationTokenSource shutdown = new CancellationTokenSource();
-        private readonly Dictionary<string, SitePage> pages = new Dictionary<string, SitePage>();
         private readonly Collection collection;
         private readonly bool smoke;
         private readonly IntPtr parent;
         private DockedWindow docking;
-        private Rule34Settings api;
-        private CancellationTokenSource pending;
-        private SitePage active;
+        private TabData navigating;
+        private ulong navigationId;
+        private Button backwards;
+        private Button forwards;
+        private Button collect;
+        private bool refreshing;
         private bool collecting;
         private bool closing;
+        private bool framed;
+        private bool smokeReachedSite;
         public int TestStatus { get; private set; } = 1;
 
         private TabGroup Group => workspace.Groups[workspace.ActiveGroup];
         private TabData Tab => Group.Tabs[Group.ActiveTab];
+        private CoreWebView2 Core => web.CoreWebView2;
 
         public BrowserWindow(string directory, string archive, bool smoke, IntPtr parent)
         {
             this.smoke = smoke;
             this.parent = parent;
             storage = new BrowserStorage(directory);
-            api = smoke ? new Rule34Settings() :
-                storage.PrepareRule34(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "personal-api.json"));
             workspace = storage.ReadWorkspace();
-            collection = new Collection(archive, site, botClient);
+            collection = new Collection(archive, mediaClient, botClient);
             EnsureTab();
             Text = "34archive — браузер";
-            ClientSize = new Size(1210, 820);
-            MinimumSize = parent == IntPtr.Zero ? new Size(820, 620) : Size.Empty;
-            BackColor = Color.FromArgb(15, 21, 34);
+            ClientSize = new Size(1160, 800);
+            MinimumSize = parent == IntPtr.Zero ? new Size(780, 560) : Size.Empty;
+            BackColor = Background;
+            ForeColor = Ink;
+            Font = new Font("Segoe UI", 9f);
             StartPosition = parent == IntPtr.Zero ? FormStartPosition.CenterScreen : FormStartPosition.Manual;
             if (parent != IntPtr.Zero)
             {
                 FormBorderStyle = FormBorderStyle.None;
                 ShowInTaskbar = false;
             }
-            Controls.Add(web);
+            BuildLayout();
+            ShowWorkspace();
             Shown += async (_, __) => await Initialize();
         }
 
-        private static bool Local(string address)
+        private Button Button(string label, EventHandler action, bool primary = false)
         {
-            return Uri.TryCreate(address, UriKind.Absolute, out Uri url) && url.Scheme == "https" &&
-                url.Host == LocalHost && url.UserInfo.Length == 0 && url.IsDefaultPort;
+            var button = new Button
+            {
+                Text = label, AutoSize = true, Height = 30, FlatStyle = FlatStyle.Flat,
+                ForeColor = primary ? Color.FromArgb(23,18,43) : Ink, BackColor = primary ? Accent : PanelColor,
+                Margin = new Padding(2, 1, 3, 1), Padding = new Padding(5, 0, 5, 0), Cursor = Cursors.Hand
+            };
+            button.FlatAppearance.BorderColor = Color.FromArgb(49, 52, 72);
+            button.Click += action;
+            return button;
+        }
+
+        private static FlowLayoutPanel Row()
+        {
+            return new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill, WrapContents = false, AutoScroll = true,
+                BackColor = PanelColor, Padding = new Padding(5, 4, 5, 0), Margin = Padding.Empty
+            };
+        }
+
+        private void BuildLayout()
+        {
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+            var work = Row();
+            string logoPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web", "rule34-logo.png");
+            if (File.Exists(logoPath))
+            {
+                var logo = new PictureBox { Width = 71, Height = 28, SizeMode = PictureBoxSizeMode.Zoom, Margin = new Padding(1) };
+                using (var image = Image.FromFile(logoPath))
+                    logo.Image = new Bitmap(image);
+                work.Controls.Add(logo);
+            }
+            groups.Margin = new Padding(6, 3, 4, 0);
+            groups.SelectedIndexChanged += (_, __) =>
+            {
+                if (refreshing || groups.SelectedIndex < 0 || groups.SelectedIndex == workspace.ActiveGroup)
+                    return;
+                workspace.ActiveGroup = groups.SelectedIndex;
+                EnsureTab();
+                SaveAndOpen();
+            };
+            work.Controls.Add(groups);
+            work.Controls.Add(Button("+ Группа", (_, __) => CreateGroup()));
+            work.Controls.Add(Button("В группу…", (_, __) => MoveTab()));
+            work.Controls.Add(Button("+ Вкладка", (_, __) => OpenTab(BrowserPolicy.Home)));
+            work.Controls.Add(Button("Закрыть вкладку", (_, __) =>
+            {
+                Group.Tabs.RemoveAt(Group.ActiveTab);
+                EnsureTab();
+                SaveAndOpen();
+            }));
+            root.Controls.Add(work, 0, 0);
+
+            tabs.BackColor = Background;
+            tabs.Margin = Padding.Empty;
+            tabs.Padding = new Padding(4, 4, 4, 0);
+            root.Controls.Add(tabs, 0, 1);
+
+            var navigation = new TableLayoutPanel { ColumnCount = 6, RowCount = 1, Dock = DockStyle.Fill,
+                BackColor = PanelColor, Padding = new Padding(5, 3, 5, 0), Margin = Padding.Empty };
+            foreach (int column in new[] { 35, 35, 38, 65 })
+                navigation.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, column));
+            navigation.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            navigation.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 67));
+            backwards = Button("‹", (_, __) => History(Tab.Back, Tab.Forward));
+            forwards = Button("›", (_, __) => History(Tab.Forward, Tab.Back));
+            backwards.AccessibleName = "Назад";
+            forwards.AccessibleName = "Вперёд";
+            navigation.Controls.Add(backwards, 0, 0);
+            navigation.Controls.Add(forwards, 1, 0);
+            navigation.Controls.Add(Button("↻", (_, __) => OpenCurrent()), 2, 0);
+            navigation.Controls.Add(Button("Лента", (_, __) => Navigate(BrowserPolicy.Home)), 3, 0);
+            address.Margin = new Padding(3, 4, 4, 0);
+            address.BackColor = Background;
+            address.ForeColor = Ink;
+            address.AccessibleName = "Адрес страницы";
+            address.KeyDown += (_, e) => OnEnter(e, GoToAddress);
+            navigation.Controls.Add(address, 4, 0);
+            navigation.Controls.Add(Button("Перейти", (_, __) => GoToAddress()), 5, 0);
+            root.Controls.Add(navigation, 0, 2);
+
+            var actions = Row();
+            tags.BackColor = Background;
+            tags.ForeColor = Ink;
+            tags.AccessibleName = "Поиск по тегам";
+            tags.Margin = new Padding(2, 3, 3, 0);
+            tags.KeyDown += (_, e) => OnEnter(e, Search);
+            actions.Controls.Add(tags);
+            actions.Controls.Add(Button("По тегам", (_, __) => Search()));
+            actions.Controls.Add(Button("Кадр 4:3", async (_, __) => await ToggleFrame()));
+            collect = Button("Добавить в коллекцию", async (_, __) => await AddToCollection(), primary: true);
+            actions.Controls.Add(collect);
+            actions.Controls.Add(Button("Telegram", (_, __) => Settings()));
+            actions.Controls.Add(Button("Нету в ТГК", (_, __) => OpenAlbum()));
+            root.Controls.Add(actions, 0, 3);
+            root.Controls.Add(web, 0, 4);
+            status.Padding = new Padding(7, 1, 0, 0);
+            status.ForeColor = Color.FromArgb(167, 171, 193);
+            root.Controls.Add(status, 0, 5);
+            Controls.Add(root);
+        }
+
+        private static void OnEnter(KeyEventArgs input, Action action)
+        {
+            if (input.KeyCode != Keys.Enter)
+                return;
+            input.SuppressKeyPress = true;
+            action();
         }
 
         private async Task Initialize()
@@ -82,205 +216,150 @@ namespace ArchiveBrowser
             {
                 if (parent != IntPtr.Zero)
                     docking = new DockedWindow(this, parent);
-                string options = "--disable-background-networking --disable-sync --disable-extensions " +
-                    "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE rule34.xxx, EXCLUDE *.rule34.xxx, EXCLUDE " + LocalHost + "\"";
+                const string options = "--disable-background-networking --disable-sync --disable-extensions " +
+                    "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE rule34.xxx, EXCLUDE *.rule34.xxx\"";
                 var environment = await CoreWebView2Environment.CreateAsync(
                     userDataFolder: storage.Profile, options: new CoreWebView2EnvironmentOptions(options));
                 await web.EnsureCoreWebView2Async(environment);
-                CoreWebView2 core = web.CoreWebView2;
-                core.Settings.AreDevToolsEnabled = false;
-                core.Settings.AreDefaultContextMenusEnabled = false;
-                core.Settings.IsStatusBarEnabled = false;
-                core.Settings.IsSwipeNavigationEnabled = false;
-                string content = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "web");
-                if (!File.Exists(Path.Combine(content, "index.html")))
-                    throw new FileNotFoundException("Не найдены файлы интерфейса браузера.");
-                core.SetVirtualHostNameToFolderMapping(LocalHost, content, CoreWebView2HostResourceAccessKind.DenyCors);
-                core.NavigationStarting += (_, args) => args.Cancel = !Local(args.Uri);
-                core.FrameNavigationStarting += (_, args) => args.Cancel = true;
-                core.NewWindowRequested += (_, args) => args.Handled = true;
-                core.DownloadStarting += (_, args) => { args.Cancel = true; args.Handled = true; };
-                core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
-                core.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
-                core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
-                    CoreWebView2WebResourceRequestSourceKinds.All);
-                core.WebResourceRequested += (_, args) =>
+                Core.Settings.AreDefaultContextMenusEnabled = false;
+                Core.Settings.AreDevToolsEnabled = false;
+                Core.Settings.AreHostObjectsAllowed = false;
+                Core.Settings.IsWebMessageEnabled = false;
+                Core.Settings.IsStatusBarEnabled = false;
+                Core.Settings.IsSwipeNavigationEnabled = false;
+                Core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
+                Core.NavigationStarting += OnNavigationStarting;
+                Core.NavigationCompleted += OnNavigationCompleted;
+                Core.FrameNavigationStarting += (_, e) => e.Cancel = !BrowserPolicy.CanLoad(e.Uri, inline: true);
+                Core.NewWindowRequested += (_, e) =>
                 {
-                    if (Local(args.Request.Uri))
-                        return;
-                    bool mediaRequest = args.ResourceContext == CoreWebView2WebResourceContext.Image ||
-                        args.ResourceContext == CoreWebView2WebResourceContext.Media;
-                    if (!smoke && mediaRequest && BrowserPolicy.MediaExtension(args.Request.Uri) != null)
+                    e.Handled = true;
+                    string target = BrowserPolicy.ParseAddress(e.Uri);
+                    if (e.IsUserInitiated && target != null)
+                        BeginInvoke(new Action(() => OpenTab(target)));
+                };
+                Core.DownloadStarting += (_, e) => { e.Cancel = true; e.Handled = true; };
+                Core.LaunchingExternalUriScheme += (_, e) => e.Cancel = true;
+                Core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+                Core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
+                    CoreWebView2WebResourceRequestSourceKinds.All);
+                Core.WebResourceRequested += (_, e) =>
+                {
+                    if (!BrowserPolicy.CanLoad(e.Request.Uri, inline: true))
                     {
-                        args.Request.Headers.SetHeader("Referer", BrowserPolicy.Home);
+                        e.Response = environment.CreateWebResourceResponse(null, 403, "Blocked", "");
                         return;
                     }
-                    args.Response = environment.CreateWebResourceResponse(null, 403, "Blocked", "");
+                    if (smoke)
+                    {
+                        string content = e.ResourceContext == CoreWebView2WebResourceContext.Document
+                            ? Tests.Feed : "";
+                        e.Response = environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(content)),
+                            200, "OK", "Content-Type: text/html; charset=utf-8");
+                    }
                 };
-                core.WebMessageReceived += OnMessage;
-                core.Navigate(StartPage);
+                string css = BrowserStorage.Json.Serialize(AdsCss);
+                await Core.AddScriptToExecuteOnDocumentCreatedAsync(
+                    "document.addEventListener('DOMContentLoaded',()=>{const style=document.createElement('style');" +
+                    "style.textContent=" + css + ";document.head?.append(style);});");
+                OpenCurrent();
             }
             catch (Exception error)
             {
-                if (!smoke)
-                    MessageBox.Show(this,
-                        "Для браузера нужен Microsoft Edge WebView2 Runtime.\n\n" + error.Message,
-                        "34archive", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                else
+                if (smoke)
+                {
                     File.WriteAllText(Path.Combine(Path.GetTempPath(), "34archive-browser-test.log"), error.ToString());
-                Close();
+                    Close();
+                }
+                else
+                    Status("Браузер не запустился. Проверьте Microsoft Edge WebView2 Runtime. " + error.Message);
             }
         }
 
-        private async void OnMessage(object sender, CoreWebView2WebMessageReceivedEventArgs args)
+        private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
         {
-            if (!Local(args.Source) || closing)
+            string target = BrowserPolicy.ParseAddress(e.Uri);
+            if (target == null)
+            {
+                e.Cancel = true;
+                Status("Переход за пределы Rule34 заблокирован.");
+                if (smoke && smokeReachedSite)
+                {
+                    TestStatus = 0;
+                    BeginInvoke(new Action(Close));
+                }
                 return;
+            }
+            if (!e.IsRedirected && e.IsUserInitiated && Tab.Address != target)
+            {
+                Push(Tab.Back, Tab.Address);
+                Tab.Forward.Clear();
+                Tab.Address = target;
+            }
+            navigating = Tab;
+            navigationId = e.NavigationId;
+            framed = false;
+            address.Text = target;
+            Status("Загрузка страницы…");
+        }
+
+        private async void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (closing || e.NavigationId != navigationId || !ReferenceEquals(navigating, Tab))
+                return;
+            if (!e.IsSuccess)
+            {
+                if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                    Status("Страницу не удалось открыть. " + e.WebErrorStatus);
+                return;
+            }
             try
             {
-                UiCommand input = BrowserStorage.Json.Deserialize<UiCommand>(args.WebMessageAsJson);
-                if (input == null)
+                string url = BrowserPolicy.ParseAddress(Core.Source);
+                if (url == null)
                     return;
-                switch (input.Action)
+                Tab.Address = url;
+                Tab.Title = Core.DocumentTitle ?? "";
+                if (Tab.Title.Length > 120)
+                    Tab.Title = Tab.Title.Substring(0, 120);
+                long id = BrowserPolicy.PostId(url);
+                if (id > 0 && !workspace.Viewed.Contains(id))
+                    workspace.Viewed.Add(id);
+                if (BrowserPolicy.IsFeed(url))
+                    Tab.Feed = url;
+                SaveWorkspace();
+                if (smoke)
                 {
-                    case "ready":
-                        PublishWorkspace();
-                        if (smoke)
-                        {
-                            SitePage sample = Rule34Client.Parse(BrowserPolicy.Home, Tests.Feed);
-                            Send(new { type = "page", data = sample, smoke = true });
-                            return;
-                        }
-                        await LoadCurrent();
-                        break;
-                    case "smoke-confirm":
-                        if (smoke)
-                        {
-                            TestStatus = input.Value == "1" ? 0 : 1;
-                            Close();
-                        }
-                        break;
-                    case "newTab":
-                        Group.Tabs.Add(new TabData());
-                        Group.ActiveTab = Group.Tabs.Count - 1;
-                        await UpdateWorkspace();
-                        break;
-                    case "tab":
-                        if (input.Index >= 0 && input.Index < Group.Tabs.Count && input.Index != Group.ActiveTab)
-                        {
-                            Group.ActiveTab = input.Index;
-                            await UpdateWorkspace();
-                        }
-                        break;
-                    case "closeTab":
-                        if (Group.Tabs.Count > 0)
-                        {
-                            Group.Tabs.RemoveAt(Group.ActiveTab);
-                            EnsureTab();
-                            await UpdateWorkspace();
-                        }
-                        break;
-                    case "group":
-                        if (ValidGroup(input.Index) && input.Index != workspace.ActiveGroup)
-                        {
-                            workspace.ActiveGroup = input.Index;
-                            EnsureTab();
-                            await UpdateWorkspace();
-                        }
-                        break;
-                    case "newGroup":
-                        string name = input.Value?.Trim();
-                        if (string.IsNullOrEmpty(name) || name.Length > 42)
-                            break;
-                        if (workspace.Groups.Any(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            Status("Группа с этим именем уже есть.");
-                            break;
-                        }
-                        workspace.Groups.Add(new TabGroup { Name = name });
-                        workspace.ActiveGroup = workspace.Groups.Count - 1;
-                        EnsureTab();
-                        await UpdateWorkspace();
-                        break;
-                    case "moveTab":
-                        if (ValidGroup(input.Index) && input.Index != workspace.ActiveGroup)
-                        {
-                            TabData moved = Tab;
-                            Group.Tabs.RemoveAt(Group.ActiveTab);
-                            EnsureTab();
-                            workspace.ActiveGroup = input.Index;
-                            Group.Tabs.Add(moved);
-                            Group.ActiveTab = Group.Tabs.Count - 1;
-                            await UpdateWorkspace();
-                        }
-                        break;
-                    case "address":
-                        string destination = Rule34Client.NormalizePage(input.Value);
-                        if (destination == null)
-                            Status("Укажите HTTPS-адрес ленты, публикации или медиа Rule34.");
-                        else
-                            await Navigate(destination);
-                        break;
-                    case "search":
-                        if ((input.Value ?? "").Length <= 600)
-                            await Navigate(Rule34Client.SearchUrl(input.Value));
-                        break;
-                    case "home":
-                        await Navigate(BrowserPolicy.Home);
-                        break;
-                    case "reload":
-                        await LoadCurrent(refresh: true);
-                        break;
-                    case "back":
-                        await History(Tab.Back, Tab.Forward);
-                        break;
-                    case "forward":
-                        await History(Tab.Forward, Tab.Back);
-                        break;
-                    case "collect":
-                        await Collect();
-                        break;
-                    case "api":
-                        using (var dialog = new Rule34Dialog(api))
-                            if (dialog.ShowDialog(this) == DialogResult.OK)
-                            {
-                                storage.SaveRule34(dialog.Value);
-                                api = dialog.Value;
-                                pages.Clear();
-                                await LoadCurrent(refresh: true);
-                            }
-                        break;
-                    case "settings":
-                        using (var dialog = new BotDialog(storage.ReadBot()))
-                            if (dialog.ShowDialog(this) == DialogResult.OK)
-                            {
-                                storage.SaveBot(dialog.Value);
-                                Status(dialog.Value.Configured ? "Настройки Telegram сохранены." : "Включено сохранение на ПК.");
-                            }
-                        break;
-                    case "album":
-                        if (Directory.Exists(collection.PendingPath))
-                            Process.Start("explorer.exe", "\""+collection.PendingPath+"\"");
-                        else
-                            Status("Альбом появится после первого локального сохранения без подтверждения Telegram.");
-                        break;
+                    string result = await Core.ExecuteScriptAsync("document.getElementById('embedded-source')?.textContent");
+                    smokeReachedSite = result.Contains("Rule34 fixture") && url.StartsWith("https://rule34.xxx/");
+                    if (smokeReachedSite)
+                        Core.Navigate("https://outside.example/");
+                    else
+                        Close();
+                    return;
+                }
+                Status("");
+                if (BrowserPolicy.IsFeed(url))
+                    await ApplyMarkers();
+                else if (id > 0)
+                {
+                    string tall = await Core.ExecuteScriptAsync(
+                        "(() => {const img=document.querySelector('#image');return !!img && img.naturalWidth>0 && img.naturalHeight>=img.naturalWidth*2.2;})()");
+                    if (tall == "true" && !framed && Core.Source == url)
+                        await ToggleFrame();
                 }
             }
-            catch (OperationCanceledException)
+            catch (Exception error)
             {
-                if (!closing)
-                    Status("Запрос отменён.");
-            }
-            catch (Exception error) when (error is InvalidOperationException || error is ArgumentException ||
-                                          error is IOException || error is UnauthorizedAccessException ||
-                                          error is InvalidDataException || error is CryptographicException)
-            {
-                if (!closing)
-                    Status("Операция не выполнена. " + error.Message);
+                if (smoke)
+                {
+                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "34archive-browser-test.log"), error.ToString());
+                    Close();
+                }
+                else
+                    Status("Не удалось обновить состояние браузера.");
             }
         }
-
-        private bool ValidGroup(int index) => index >= 0 && index < workspace.Groups.Count;
 
         private void EnsureTab()
         {
@@ -289,121 +368,242 @@ namespace ArchiveBrowser
             Group.ActiveTab = Math.Max(0, Math.Min(Group.ActiveTab, Group.Tabs.Count - 1));
         }
 
-        private async Task Navigate(string address)
+        private void ShowWorkspace()
         {
-            if (address != Tab.Address)
+            refreshing = true;
+            groups.Items.Clear();
+            foreach (TabGroup group in workspace.Groups)
+                groups.Items.Add(group.Name);
+            groups.SelectedIndex = workspace.ActiveGroup;
+            refreshing = false;
+
+            while (tabs.Controls.Count > 0)
+                tabs.Controls[0].Dispose();
+            for (int i = 0; i < Group.Tabs.Count; i++)
+            {
+                int index = i;
+                TabData item = Group.Tabs[index];
+                string title = string.IsNullOrWhiteSpace(item.Title) ? "Новая вкладка" : item.Title;
+                if (title.Length > 30)
+                    title = title.Substring(0, 29) + "…";
+                tabs.Controls.Add(Button(title, (_, __) =>
+                {
+                    if (index == Group.ActiveTab)
+                        return;
+                    Group.ActiveTab = index;
+                    SaveAndOpen();
+                }, index == Group.ActiveTab));
+            }
+            address.Text = Tab.Address;
+            backwards.Enabled = Tab.Back.Count > 0;
+            forwards.Enabled = Tab.Forward.Count > 0;
+            collect.Enabled = !collecting;
+        }
+
+        private void SaveWorkspace()
+        {
+            storage.SaveWorkspace(workspace);
+            ShowWorkspace();
+        }
+
+        private void SaveAndOpen()
+        {
+            try
+            {
+                SaveWorkspace();
+                OpenCurrent();
+            }
+            catch (Exception error) when (error is IOException || error is InvalidOperationException ||
+                                          error is UnauthorizedAccessException)
+            {
+                Status("Не удалось открыть вкладку. " + error.Message);
+            }
+        }
+
+        private void OpenCurrent()
+        {
+            if (Core == null)
+                return;
+            Core.Stop();
+            Core.Navigate(Tab.Address);
+        }
+
+        private void GoToAddress()
+        {
+            string target = BrowserPolicy.ParseAddress(address.Text);
+            if (target == null)
+                Status("Укажите HTTPS-адрес Rule34 или его поддомена.");
+            else
+                Navigate(target);
+        }
+
+        private void Search()
+        {
+            string query = tags.Text.Trim();
+            if (query.Length <= 600)
+                Navigate(Rule34Client.SearchUrl(query));
+        }
+
+        private void Navigate(string target)
+        {
+            if (target != Tab.Address)
             {
                 Push(Tab.Back, Tab.Address);
                 Tab.Forward.Clear();
-                Tab.Address = address;
+                Tab.Address = target;
             }
-            await UpdateWorkspace();
+            SaveAndOpen();
         }
 
-        private async Task History(System.Collections.Generic.List<string> from, System.Collections.Generic.List<string> to)
+        private void OpenTab(string target)
+        {
+            Group.Tabs.Add(new TabData { Address = target });
+            Group.ActiveTab = Group.Tabs.Count - 1;
+            SaveAndOpen();
+        }
+
+        private void History(List<string> from, List<string> to)
         {
             if (from.Count == 0)
                 return;
             Push(to, Tab.Address);
             Tab.Address = from[from.Count - 1];
             from.RemoveAt(from.Count - 1);
-            await UpdateWorkspace();
+            SaveAndOpen();
         }
 
-        private static void Push(System.Collections.Generic.List<string> history, string address)
+        private static void Push(List<string> history, string value)
         {
-            history.Add(address);
+            history.Add(value);
             if (history.Count > 60)
                 history.RemoveAt(0);
         }
 
-        private async Task UpdateWorkspace()
+        private void CreateGroup()
         {
-            storage.SaveWorkspace(workspace);
-            PublishWorkspace();
-            await LoadCurrent();
+            using (var dialog = new GroupDialog("Создать группу"))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+                string name = dialog.Value;
+                if (workspace.Groups.Exists(g => string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Status("Группа с этим именем уже существует.");
+                    return;
+                }
+                workspace.Groups.Add(new TabGroup { Name = name });
+                workspace.ActiveGroup = workspace.Groups.Count - 1;
+                EnsureTab();
+                SaveAndOpen();
+            }
         }
 
-        private async Task LoadCurrent(bool refresh = false)
+        private void MoveTab()
         {
-            pending?.Cancel();
-            var request = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
-            pending = request;
-            TabData tab = Tab;
-            string destination = tab.Address;
-            active = null;
+            var choices = workspace.Groups.FindAll(item => !ReferenceEquals(item, Group));
+            if (choices.Count == 0)
+            {
+                Status("Сначала создайте вторую группу.");
+                return;
+            }
+            using (var dialog = new GroupDialog("Перенести вкладку", choices.ConvertAll(item => item.Name).ToArray()))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+                TabData moved = Tab;
+                Group.Tabs.RemoveAt(Group.ActiveTab);
+                EnsureTab();
+                workspace.ActiveGroup = workspace.Groups.IndexOf(choices[dialog.Index]);
+                Group.Tabs.Add(moved);
+                Group.ActiveTab = Group.Tabs.Count - 1;
+                SaveAndOpen();
+            }
+        }
+
+        private async Task ToggleFrame()
+        {
+            if (Core == null || !BrowserPolicy.CanLoad(Core.Source))
+                return;
             try
             {
-                SitePage page;
-                if (refresh || !pages.TryGetValue(destination, out page))
-                {
-                    Send(new { type = "loading", address = destination });
-                    page = await site.Load(destination, request.Token, api);
-                    if (!request.IsCancellationRequested)
-                    {
-                        if (pages.Count >= 32 && !pages.ContainsKey(destination))
-                            pages.Remove(pages.Keys.First());
-                        pages[destination] = page;
-                    }
-                }
-                if (request.IsCancellationRequested || closing)
-                    return;
-                if (page.Kind == "feed")
-                    tab.Feed = destination;
-                if (page.Id > 0 && !workspace.Viewed.Contains(page.Id))
-                    workspace.Viewed.Add(page.Id);
-                tab.Title = page.Id > 0 ? "Пост " + page.Id : page.Kind == "post" ? "Медиа" :
-                    string.IsNullOrWhiteSpace(page.Search) ? "Лента" : page.Search;
-                active = page;
-                foreach (PageCard card in page.Cards)
-                {
-                    card.Viewed = workspace.Viewed.Contains(card.Id);
-                    card.Saved = workspace.Saved.Contains(card.Id);
-                }
-                storage.SaveWorkspace(workspace);
-                PublishWorkspace();
-                Send(new { type = "page", data = page });
+                framed = !framed;
+                string script = framed ? @"(() => {
+                    const image = document.querySelector('#image');
+                    if (!image || image.parentElement?.id === 'archive-frame') return;
+                    const frame = document.createElement('div');
+                    frame.id = 'archive-frame';
+                    frame.style.cssText = 'width:min(95vw,calc(72vh * 4 / 3));aspect-ratio:4/3;overflow:auto;margin:12px auto;';
+                    image.before(frame); frame.append(image);
+                    image.dataset.archiveStyle = image.getAttribute('style') || '';
+                    image.style.cssText = 'display:block;width:100%;height:auto;max-width:none;max-height:none;';
+                })()" : @"(() => {
+                    const frame = document.getElementById('archive-frame');
+                    const image = frame?.querySelector('#image');
+                    if (!image) return;
+                    image.style.cssText = image.dataset.archiveStyle;
+                    frame.replaceWith(image);
+                })()";
+                await Core.ExecuteScriptAsync(script);
             }
-            catch (Exception error) when (error is HttpRequestException || error is OperationCanceledException ||
-                                          error is InvalidDataException)
+            catch (Exception error) when (error is InvalidOperationException || error is System.Runtime.InteropServices.COMException)
             {
-                if (!request.IsCancellationRequested && !closing)
-                    Send(new { type = "error", message = error is InvalidDataException ? error.Message :
-                        "Источник временно недоступен. Попробуйте обновить.", connect = !api.Configured });
-            }
-            finally
-            {
-                if (ReferenceEquals(pending, request))
-                    pending = null;
-                request.Dispose();
+                Status("Рамка доступна после загрузки изображения.");
             }
         }
 
-        private async Task Collect()
+        private async Task ApplyMarkers()
         {
-            if (collecting || active?.Kind != "post" || active.Media == null)
+            string viewed = BrowserStorage.Json.Serialize(workspace.Viewed);
+            string saved = BrowserStorage.Json.Serialize(workspace.Saved);
+            await Core.ExecuteScriptAsync("(() => {const viewed=new Set(" + viewed + "),saved=new Set(" + saved + ");" +
+                @"document.querySelectorAll('.thumb a[href]').forEach(link=>{
+                    const id=Number(new URL(link.href).searchParams.get('id'));
+                    if ((!viewed.has(id)&&!saved.has(id))||link.querySelector('.archive-mark')) return;
+                    const mark=document.createElement('span');
+                    mark.className='archive-mark';
+                    mark.textContent=saved.has(id)?'Сохранено':'Просмотрено';
+                    mark.style.cssText='position:absolute;top:5px;left:5px;z-index:5;border-radius:5px;background:#201944;color:#fff;font:11px Segoe UI;padding:2px 5px';
+                    link.style.position='relative';link.style.display='inline-block';link.append(mark);
+                });})()");
+        }
+
+        private async Task AddToCollection()
+        {
+            if (collecting || Core == null || !BrowserPolicy.CanLoad(Core.Source))
                 return;
             collecting = true;
-            SitePage post = active;
-            TabData tab = Tab;
-            Send(new { type = "collecting", value = true });
+            collect.Enabled = false;
             try
             {
+                string current = Core.Source;
+                var post = BrowserPolicy.MediaExtension(current) != null
+                    ? new SitePage { Media = current }
+                    : BrowserStorage.Json.Deserialize<SitePage>(await Core.ExecuteScriptAsync(MediaScript));
+                if (post == null || BrowserPolicy.MediaExtension(post.Media) == null)
+                {
+                    Status("Откройте публикацию с фото, видео или GIF.");
+                    return;
+                }
+                post.Address = current;
+                post.Id = BrowserPolicy.PostId(current);
+                TabData tab = Tab;
                 string result = await collection.Add(post, storage.ReadBot(), Status, shutdown.Token);
                 if (closing)
                     return;
                 if (post.Id > 0 && !workspace.Saved.Contains(post.Id))
                     workspace.Saved.Add(post.Id);
-                storage.SaveWorkspace(workspace);
-                PublishWorkspace();
-                if (ReferenceEquals(tab, Tab) && ReferenceEquals(post, active) && BrowserPolicy.IsFeed(tab.Feed))
-                    await Navigate(tab.Feed);
+                SaveWorkspace();
+                if (ReferenceEquals(tab, Tab) && current == Core.Source && BrowserPolicy.IsFeed(tab.Feed))
+                    Navigate(tab.Feed);
                 Status(result);
             }
-            catch (HttpRequestException)
+            catch (Exception error) when (error is IOException || error is InvalidDataException ||
+                error is HttpRequestException || error is OperationCanceledException ||
+                error is UnauthorizedAccessException || error is ArgumentException || error is InvalidOperationException ||
+                error is System.Runtime.InteropServices.COMException)
             {
                 if (!closing)
-                    Status("Медиафайл временно недоступен. Коллекция не изменилась.");
+                    Status("Файл не удалось сохранить. " + error.Message);
             }
             finally
             {
@@ -411,38 +611,45 @@ namespace ArchiveBrowser
                 if (closing)
                     Close();
                 else
-                    Send(new { type = "collecting", value = false });
+                    collect.Enabled = true;
             }
         }
 
-        private void PublishWorkspace()
+        private void Settings()
         {
-            Send(new
+            using (var dialog = new BotDialog(storage.ReadBot()))
             {
-                type = "workspace",
-                group = workspace.ActiveGroup,
-                tab = Group.ActiveTab,
-                groups = workspace.Groups.Select(item => item.Name).ToArray(),
-                tabs = Group.Tabs.Select(item => new
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+                try
                 {
-                    title = string.IsNullOrWhiteSpace(item.Title) ? "Новая вкладка" : item.Title,
-                    address = item.Address,
-                }).ToArray(),
-                back = Tab.Back.Count > 0,
-                forward = Tab.Forward.Count > 0,
-                viewed = workspace.Viewed.Count,
-                saved = workspace.Saved.Count,
-                connected = api.Configured,
-            });
+                    storage.SaveBot(dialog.Value);
+                    Status(dialog.Value.Configured ? "Настройки Telegram сохранены." : "Включено сохранение на ПК.");
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+                                              error is CryptographicException)
+                {
+                    Status("Не удалось сохранить настройки Telegram.");
+                }
+            }
         }
 
-        private void Status(string value) => Send(new { type = "status", message = value });
-
-        private void Send(object message)
+        private void OpenAlbum()
         {
-            if (!closing && web.CoreWebView2 != null)
-                web.CoreWebView2.PostWebMessageAsJson(BrowserStorage.Json.Serialize(message));
+            try
+            {
+                if (Directory.Exists(collection.PendingPath))
+                    Process.Start("explorer.exe", "\"" + collection.PendingPath + "\"");
+                else
+                    Status("Альбом появится после первого локального сохранения.");
+            }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception || error is InvalidOperationException)
+            {
+                Status("Не удалось открыть папку альбома.");
+            }
         }
+
+        private void Status(string value) => status.Text = value;
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
@@ -461,9 +668,46 @@ namespace ArchiveBrowser
             closing = true;
             docking?.Dispose();
             shutdown.Cancel();
-            site.Dispose();
+            mediaClient.Dispose();
             botClient.Dispose();
             base.OnFormClosed(e);
+        }
+    }
+
+    internal sealed class GroupDialog : Form
+    {
+        private readonly TextBox text = new TextBox { MaxLength = 42 };
+        private readonly ComboBox list = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        public string Value => text.Text.Trim();
+        public int Index => list.SelectedIndex;
+
+        public GroupDialog(string title, string[] choices = null)
+        {
+            Text = title;
+            ClientSize = new Size(300, 102);
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = MinimizeBox = false;
+            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), RowCount = 2, ColumnCount = 1 };
+            if (choices != null)
+            {
+                list.Items.AddRange(choices);
+                list.SelectedIndex = 0;
+            }
+            Control field = choices == null ? (Control)text : list;
+            field.Dock = DockStyle.Top;
+            panel.Controls.Add(field, 0, 0);
+            var save = new Button { Text = "Готово", AutoSize = true, Anchor = AnchorStyles.Right };
+            save.Click += (_, __) =>
+            {
+                if (choices == null && Value.Length == 0)
+                    return;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+            panel.Controls.Add(save, 0, 1);
+            AcceptButton = save;
+            Controls.Add(panel);
         }
     }
 

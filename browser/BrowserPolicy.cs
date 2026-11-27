@@ -42,7 +42,16 @@ namespace ArchiveBrowser
                 value = new Uri(new Uri(Home), value).AbsoluteUri;
             else if (!value.Contains("://"))
                 value = "https://" + value;
-            return CanLoad(value) ? new Uri(value).AbsoluteUri : null;
+            if (!CanLoad(value))
+                return null;
+            var url = new UriBuilder(value);
+            var fields = Array.FindAll(url.Query.TrimStart('?').Split('&'), field =>
+            {
+                string name = Uri.UnescapeDataString(field.Split('=')[0]);
+                return !name.Equals("api_key", StringComparison.OrdinalIgnoreCase);
+            });
+            url.Query = string.Join("&", fields);
+            return url.Uri.AbsoluteUri;
         }
 
         public static string MediaExtension(string address)
