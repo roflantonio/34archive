@@ -219,8 +219,7 @@ namespace ArchiveBrowser
             {
                 if (parent != IntPtr.Zero)
                     docking = new DockedWindow(this, parent);
-                const string options = "--disable-background-networking --disable-sync --disable-extensions " +
-                    "--host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE rule34.xxx, EXCLUDE *.rule34.xxx\"";
+                const string options = "--disable-background-networking --disable-sync --disable-extensions";
                 var environment = await CoreWebView2Environment.CreateAsync(
                     userDataFolder: storage.Profile, options: new CoreWebView2EnvironmentOptions(options));
                 await web.EnsureCoreWebView2Async(environment);
@@ -233,7 +232,7 @@ namespace ArchiveBrowser
                 Core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
                 Core.NavigationStarting += OnNavigationStarting;
                 Core.NavigationCompleted += OnNavigationCompleted;
-                Core.FrameNavigationStarting += (_, e) => e.Cancel = !BrowserPolicy.CanLoad(e.Uri, inline: true);
+                Core.FrameNavigationStarting += (_, e) => e.Cancel = !BrowserPolicy.CanOpenFrame(e.Uri, e.IsUserInitiated);
                 Core.NewWindowRequested += (_, e) =>
                 {
                     e.Handled = true;
@@ -248,17 +247,19 @@ namespace ArchiveBrowser
                     CoreWebView2WebResourceRequestSourceKinds.All);
                 Core.WebResourceRequested += (_, e) =>
                 {
-                    if (!BrowserPolicy.CanLoad(e.Request.Uri, inline: true))
+                    if (!BrowserPolicy.CanRequest(e.Request.Uri))
                     {
                         e.Response = environment.CreateWebResourceResponse(null, 403, "Blocked", "");
                         return;
                     }
                     if (smoke)
                     {
-                        string content = e.ResourceContext == CoreWebView2WebResourceContext.Document
-                            ? Tests.Feed : "";
-                        e.Response = environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(content)),
-                            200, "OK", "Content-Type: text/html; charset=utf-8");
+                        string content = Tests.Resource(e.Request.Uri, out string mime);
+                        e.Response = content == null
+                            ? environment.CreateWebResourceResponse(null, 404, "Fixture not found", "")
+                            : environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(content)),
+                                                                   200, "OK", "Content-Type: " + mime + "; charset=utf-8\r\n" +
+                                                                   "Access-Control-Allow-Origin: https://rule34.xxx");
                     }
                 };
                 string css = BrowserStorage.Json.Serialize(AdsCss);
@@ -333,12 +334,21 @@ namespace ArchiveBrowser
                 SaveWorkspace();
                 if (smoke)
                 {
-                    string result = await Core.ExecuteScriptAsync("document.getElementById('embedded-source')?.textContent");
-                    smokeReachedSite = result.Contains("Rule34 fixture") && url.StartsWith("https://rule34.xxx/");
+                    string result = await Core.ExecuteScriptAsync(Tests.ReadResult);
+                    for (int attempt = 0; attempt < 20 && result != Tests.ExpectedResult; attempt++)
+                    {
+                        await Task.Delay(75);
+                        result = await Core.ExecuteScriptAsync(Tests.ReadResult);
+                    }
+                    smokeReachedSite = result == Tests.ExpectedResult && url == BrowserPolicy.Home;
                     if (smokeReachedSite)
                         Core.Navigate("https://outside.example/");
                     else
+                    {
+                        File.WriteAllText(Path.Combine(Path.GetTempPath(), "34archive-browser-test.log"),
+                                          "Unexpected browser fixture result: " + result);
                         Close();
+                    }
                     return;
                 }
                 Status("");
@@ -525,7 +535,7 @@ namespace ArchiveBrowser
 
         private async Task ToggleFrame()
         {
-            if (Core == null || !BrowserPolicy.CanLoad(Core.Source))
+            if (Core == null || !BrowserPolicy.CanNavigate(Core.Source))
                 return;
             try
             {
@@ -572,7 +582,7 @@ namespace ArchiveBrowser
 
         private async Task AddToCollection()
         {
-            if (collecting || Core == null || !BrowserPolicy.CanLoad(Core.Source))
+            if (collecting || Core == null || !BrowserPolicy.CanNavigate(Core.Source))
                 return;
             collecting = true;
             collect.Enabled = false;

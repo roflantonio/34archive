@@ -43,7 +43,7 @@ namespace ArchiveBrowser
                     throw new InvalidDataException("Переход за пределы источника заблокирован.");
                 using (var request = new HttpRequestMessage(HttpMethod.Get, current))
                 {
-                    if (BrowserPolicy.CanLoad(referer))
+                    if (BrowserPolicy.CanNavigate(referer))
                         request.Headers.Referrer = new Uri(referer);
                     using (HttpResponseMessage response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stop))
                     {

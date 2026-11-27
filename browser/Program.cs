@@ -102,20 +102,73 @@ namespace ArchiveBrowser
 
     internal static class Tests
     {
-        internal const string Feed = "<!doctype html><html><head><title>Rule34 fixture</title></head>" +
-            "<body><main id='embedded-source'>Rule34 fixture</main></body></html>";
+        private const string ExternalScript = "https://cdn.example/dependency.js";
+        private const string ExternalApi = "https://cdn.example/api/data";
+        private const string ExternalFrame = "https://widget.example/embed";
+        private const string AdScript = "https://ads.example/creative.js";
+        private const string Feed = "<!doctype html><html><head><title>Rule34 fixture</title></head>" +
+            "<body><main id='embedded-source'>Rule34 fixture</main>" +
+            "<script>addEventListener('message',e=>{if(e.origin==='https://widget.example')window.fixtureFrame=e.data;});" +
+            "fetch('" + ExternalApi + "').then(r=>r.json()).then(r=>window.fixtureApi=r.result).catch(()=>{});</script>" +
+            "<script src='" + ExternalScript + "'></script><script src='" + AdScript + "'></script>" +
+            "<iframe src='" + ExternalFrame + "'></iframe></body></html>";
+        internal const string ReadResult = "[document.getElementById('embedded-source')?.textContent," +
+            "window.fixtureExternal,window.fixtureApi,window.fixtureFrame,window.fixtureAd?'ad':'blocked'].join('|')";
+        internal const string ExpectedResult = "\"Rule34 fixture|script|api|frame|blocked\"";
+
+        internal static string Resource(string address, out string mime)
+        {
+            switch (address)
+            {
+                case BrowserPolicy.Home:
+                    mime = "text/html";
+                    return Feed;
+                case ExternalScript:
+                    mime = "text/javascript";
+                    return "window.fixtureExternal='script';";
+                case ExternalApi:
+                    mime = "application/json";
+                    return "{\"result\":\"api\"}";
+                case ExternalFrame:
+                    mime = "text/html";
+                    return "<!doctype html><script>parent.postMessage('frame','https://rule34.xxx');</script>";
+                case AdScript:
+                    mime = "text/javascript";
+                    return "window.fixtureAd=true;";
+                default:
+                    mime = null;
+                    return null;
+            }
+        }
 
         internal static async Task Run(string directory)
         {
-            Assert(BrowserPolicy.CanLoad("https://media.rule34.xxx/files/image.jpg"), "media host");
-            Assert(!BrowserPolicy.CanLoad("https://rule34.xxx.outside.example/image.jpg"), "lookalike hostname");
-            Assert(!BrowserPolicy.CanLoad("https://rule34.xxx@outside.example/image.jpg"), "userinfo");
-            Assert(!BrowserPolicy.CanLoad("https://rule34.xxx:444/image.jpg"), "port");
-            Assert(!BrowserPolicy.CanLoad("https://rule34.xxx/ads/popup.js"), "advertising URL");
-            Assert(!BrowserPolicy.CanLoad("https://api.telegram.org/bot/request"), "Telegram excluded from browser");
+            Assert(BrowserPolicy.CanNavigate("https://media.rule34.xxx/files/image.jpg"), "media host");
+            Assert(!BrowserPolicy.CanNavigate("https://rule34.xxx.outside.example/image.jpg"), "lookalike hostname");
+            Assert(!BrowserPolicy.CanNavigate("https://rule34.xxx@outside.example/image.jpg"), "userinfo");
+            Assert(!BrowserPolicy.CanNavigate("https://rule34.xxx:444/image.jpg"), "port");
+            Assert(!BrowserPolicy.CanNavigate("https://rule34.xxx/ads/popup.js"), "advertising URL");
+            Assert(!BrowserPolicy.CanNavigate("https://api.telegram.org/bot/request"), "Telegram excluded from navigation");
             Assert(BrowserPolicy.ParseAddress("rule34.xxx") == "https://rule34.xxx/", "bare address");
             Assert(BrowserPolicy.ParseAddress("https://rule34.xxx/index.php?page=account&s=login") != null,
                    "the website's own login page");
+            Assert(BrowserPolicy.CanRequest(ExternalScript), "third-party script allowed as a resource");
+            Assert(BrowserPolicy.CanRequest(ExternalApi), "third-party HTTPS API allowed as a resource");
+            Assert(BrowserPolicy.ParseAddress(ExternalScript) == null, "third-party URL excluded from address bar");
+            Assert(!BrowserPolicy.CanNavigate(ExternalFrame), "third-party URL excluded from top-level navigation");
+            Assert(BrowserPolicy.CanOpenFrame(ExternalFrame, false), "automatic third-party embed");
+            Assert(!BrowserPolicy.CanOpenFrame(ExternalFrame, true), "user navigation outside Rule34 in an embed");
+            Assert(!BrowserPolicy.CanRequest(AdScript), "advertising hostname denied");
+            Assert(!BrowserPolicy.CanRequest("https://cdn.example/ads/popup.js"), "advertising resource path denied");
+            Assert(!BrowserPolicy.CanRequest("https://cdn.exosrv.com/resource.js"), "ad network host denied");
+            Assert(!BrowserPolicy.CanRequest("http://cdn.example/dependency.js"), "insecure resource denied");
+            Assert(!BrowserPolicy.CanRequest("https://127.0.0.1/resource.js"), "IP literal denied");
+            Assert(!BrowserPolicy.CanRequest("https://dev.local/resource.js"), "local hostname denied");
+            Assert(!BrowserPolicy.CanRequest("file:///C:/secret.txt"), "local file scheme denied");
+            Assert(BrowserPolicy.CanRequest("blob:https://cdn.example/123"), "blob media on an HTTPS dependency");
+            Assert(!BrowserPolicy.CanNavigate("data:text/html,test"), "inline resource excluded from navigation");
+            Assert(BrowserPolicy.MediaExtension("https://cdn.example/image.jpg") == null,
+                   "native collection download retains its site restriction");
             var post = new SitePage
             {
                 Address = "https://rule34.xxx/index.php?page=post&s=view&id=32",

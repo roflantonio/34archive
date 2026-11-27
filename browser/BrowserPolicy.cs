@@ -10,30 +10,50 @@ namespace ArchiveBrowser
         private static readonly Regex Ads = new Regex(
             @"(?:^|/)(?:ad|ads|adserver|advert|advertising|popunder|popunders|trackers?)(?:/|[._-]|$)",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex AdLabels = new Regex(
+            @"(?:^|\.)(?:ad|ads|adserver|advertising|popunder|trackers?)(?:\.|-|$)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly string[] AdNetworks =
+        {
+            "exoclick.com", "exosrv.com", "juicyads.com", "popads.net", "doubleclick.net", "googlesyndication.com",
+        };
+        private static readonly string[] LocalNames = { "localhost", "local", "internal", "lan", "home.arpa" };
         private static readonly Regex Media = new Regex(
             @"^\.(?:jpe?g|png|gif|webp|avif|mp4|webm)$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-        public static bool IsSite(Uri uri)
+        private static bool InDomain(string host, string domain) =>
+            host.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
+
+        private static bool AllowHttps(Uri uri)
         {
-            if (uri == null || !uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps ||
-                !uri.IsDefaultPort || uri.UserInfo.Length != 0)
+            if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+                uri.HostNameType != UriHostNameType.Dns || uri.IsLoopback)
                 return false;
-            string host = uri.IdnHost;
-            return host.Equals("rule34.xxx", StringComparison.OrdinalIgnoreCase) ||
-                host.EndsWith(".rule34.xxx", StringComparison.OrdinalIgnoreCase);
+            string host = uri.IdnHost.TrimEnd('.');
+            return host.Contains(".") && !Array.Exists(LocalNames, domain => InDomain(host, domain)) &&
+                !AdLabels.IsMatch(host) && !Array.Exists(AdNetworks, domain => InDomain(host, domain)) &&
+                !Ads.IsMatch(Uri.UnescapeDataString(uri.AbsolutePath));
         }
 
-        public static bool CanLoad(string address, bool inline = false)
+        public static bool CanNavigate(string address) =>
+            Uri.TryCreate(address, UriKind.Absolute, out Uri uri) && AllowHttps(uri) && InDomain(uri.IdnHost, "rule34.xxx");
+
+        public static bool CanRequest(string address)
         {
             if (!Uri.TryCreate(address, UriKind.Absolute, out Uri uri))
                 return false;
-            if (inline && uri.Scheme == "data")
+            if (uri.Scheme == "data")
                 return true;
-            if (inline && uri.Scheme == "blob")
-                return Uri.TryCreate(address.Substring(5), UriKind.Absolute, out Uri origin) && IsSite(origin);
-            return IsSite(uri) && !Ads.IsMatch(Uri.UnescapeDataString(uri.AbsolutePath));
+            if (uri.Scheme == "blob")
+                return Uri.TryCreate(address.Substring(5), UriKind.Absolute, out Uri origin) && AllowHttps(origin);
+            return AllowHttps(uri);
         }
+
+        public static bool CanOpenFrame(string address, bool userInitiated) =>
+            userInitiated ? CanNavigate(address) :
+            address == "about:blank" || address == "about:srcdoc" || CanRequest(address);
 
         public static string ParseAddress(string value)
         {
@@ -42,7 +62,7 @@ namespace ArchiveBrowser
                 value = new Uri(new Uri(Home), value).AbsoluteUri;
             else if (!value.Contains("://"))
                 value = "https://" + value;
-            if (!CanLoad(value))
+            if (!CanNavigate(value))
                 return null;
             var url = new UriBuilder(value);
             var fields = Array.FindAll(url.Query.TrimStart('?').Split('&'), field =>
@@ -56,7 +76,7 @@ namespace ArchiveBrowser
 
         public static string MediaExtension(string address)
         {
-            if (!CanLoad(address))
+            if (!CanNavigate(address))
                 return null;
             string extension = Path.GetExtension(new Uri(address).AbsolutePath).ToLowerInvariant();
             return Media.IsMatch(extension) ? extension : null;
@@ -75,7 +95,7 @@ namespace ArchiveBrowser
 
         public static long PostId(string address)
         {
-            if (!CanLoad(address))
+            if (!CanNavigate(address))
                 return 0;
             var uri = new Uri(address);
             return QueryValue(uri, "page") == "post" && QueryValue(uri, "s") == "view" &&
@@ -84,7 +104,7 @@ namespace ArchiveBrowser
 
         public static bool IsFeed(string address)
         {
-            if (!CanLoad(address))
+            if (!CanNavigate(address))
                 return false;
             var uri = new Uri(address);
             return QueryValue(uri, "page") == "post" && QueryValue(uri, "s") == "list";
