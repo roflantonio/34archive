@@ -202,6 +202,7 @@ class Gallery:
         self.counter = tk.StringVar()
         self.preview_timer = self.page.after(36, self.read_previews)
         self.resize_timer = None
+        self.viewport_size = None
         self.file_menu = tk.Menu(page, tearoff=False, bg=SIDEBAR, fg=INK, activebackground=OUTLINE)
         self.file_menu.add_command(label="В корзину…")
 
@@ -239,6 +240,9 @@ class Gallery:
         self.scrollbar.pack(side="right", fill="y", padx=(5, 0))
         self.canvas.pack(side="left", fill="both", expand=True)
         self.canvas.bind("<Configure>", self.resize)
+        self.canvas.bind("<Map>", lambda _: self.schedule_resize(
+            self.canvas.winfo_width(), self.canvas.winfo_height(),
+        ))
         self.bind_wheel(self.canvas)
 
         self.empty = tk.Frame(self.canvas, bg=SIDEBAR, highlightthickness=1, highlightbackground=OUTLINE)
@@ -346,16 +350,23 @@ class Gallery:
         self.render()
 
     def resize(self, event):
+        self.schedule_resize(event.width, event.height)
+
+    def schedule_resize(self, width, height):
         if self.resize_timer is not None:
             self.page.after_cancel(self.resize_timer)
-        self.resize_timer = self.page.after(75, self.resize_shelf, event.width, event.height)
+        self.resize_timer = self.page.after(75, self.resize_shelf, width, height)
 
     def resize_shelf(self, width, height):
         self.resize_timer = None
+        size = (width, height)
+        if size == self.viewport_size or not self.canvas.winfo_ismapped():
+            return
         self.backdrop_image = ImageTk.PhotoImage(
             self.backdrop.resize((max(width, 1), max(height, 1)), Image.Resampling.BILINEAR), master=self.canvas,
         )
         self.canvas.itemconfigure(self.backdrop_id, image=self.backdrop_image)
+        self.viewport_size = size
         layout = shelf_layout(max(1, width - 2), max(1, height - 2))
         self.width = width
         if layout != (self.columns, self.card_size, self.page_size):

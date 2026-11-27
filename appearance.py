@@ -12,8 +12,6 @@ import tkinter as tk
 import wave
 from tkinter import font, ttk
 
-from PIL import Image, ImageDraw, ImageTk
-
 try:
     import winsound
 except ImportError:
@@ -54,51 +52,27 @@ def apply_theme(window):
         lightcolor=BG, darkcolor=BG, troughcolor=SIDEBAR, focuscolor=ACCENT,
     )
 
-    def surface(name, variants, size=(20, 20), radius=4):
-        images = []
-        for state, color, border in variants:
-            canvas = Image.new("RGBA", (size[0] * 3, size[1] * 3))
-            ImageDraw.Draw(canvas).rounded_rectangle(
-                (0, 0, canvas.width - 1, canvas.height - 1),
-                radius=radius * 3, fill=color, outline=border, width=3,
-            )
-            images.append((state, ImageTk.PhotoImage(canvas.resize(size, Image.Resampling.LANCZOS), master=window)))
-        elements.append(images)
-        style.element_create(name, "image", images[0][1], *images[1:], border=7, sticky="nswe")
-
-    elements = []
-    surface("App.Quiet.button", [
-        ("", CARD, OUTLINE), ("disabled", SIDEBAR, OUTLINE), ("pressed", "#245569", ACCENT),
-        ("focus", CARD, ACCENT), ("active", "#245569", None),
-    ])
-    surface("App.Accent.button", [
-        ("", ACCENT, None), ("disabled", SIDEBAR, OUTLINE), ("pressed", "#7fefef", None),
-        ("focus", "#91edf6", "#f4ffff"), ("active", "#91edf6", None),
-    ])
-    surface("App.Input.field", [
-        ("", SIDEBAR, OUTLINE), ("focus", STAGE, ACCENT),
-    ])
-    surface("App.Panel.border", [("", SURFACE, OUTLINE)])
-    window._theme_images = elements
-
-    for name, element, padding in (
-        ("TButton", "App.Quiet.button", (13, 7)),
-        ("Accent.TButton", "App.Accent.button", (13, 7)),
-        ("Compact.TButton", "App.Quiet.button", (8, 4)),
-    ):
-        style.layout(name, [(element, {"sticky": "nswe", "children": [
-            ("Button.padding", {"sticky": "nswe", "children": [("Button.label", {"sticky": "nswe"})]})
-        ]})])
-        style.configure(name, padding=padding, anchor="center", width=0)
-    style.map("TButton", foreground=[("disabled", MUTED)])
-    style.configure("Compact.TButton", font=(FONT, 9, "bold"))
-    style.configure("Accent.TButton", font=(FONT, 11, "bold"))
-    style.map("Accent.TButton", foreground=[("disabled", MUTED), ("!disabled", ON_ACCENT)])
-    style.layout("TEntry", [("App.Input.field", {"sticky": "nswe", "children": [
-        ("Entry.padding", {"sticky": "nswe", "children": [("Entry.textarea", {"sticky": "nswe"})]})
-    ]})])
-    style.layout("Panel.TFrame", [("App.Panel.border", {"sticky": "nswe"})])
-    style.configure("Panel.TFrame", background=SURFACE)
+    style.configure(
+        "TButton", background=CARD, bordercolor=OUTLINE, borderwidth=1, relief="solid",
+        padding=(13, 7), anchor="center", width=0, focusthickness=1,
+    )
+    style.map(
+        "TButton", background=[("disabled", SIDEBAR), ("pressed", FOCUS), ("active", "#245569")],
+        foreground=[("disabled", MUTED)], bordercolor=[("focus", ACCENT)],
+    )
+    style.configure("Compact.TButton", font=(FONT, 9, "bold"), padding=(8, 4))
+    style.configure("Accent.TButton", font=(FONT, 11, "bold"), background=ACCENT, bordercolor=ACCENT)
+    style.map(
+        "Accent.TButton", background=[("disabled", SIDEBAR), ("pressed", "#7fefef"), ("active", "#91edf6")],
+        foreground=[("disabled", MUTED), ("!disabled", ON_ACCENT)],
+        bordercolor=[("disabled", OUTLINE), ("focus", INK)],
+    )
+    # The native frame draws in one pass. An image element repeats its small
+    # centre tile across the entire panel on every redraw.
+    style.configure(
+        "Panel.TFrame", background=SURFACE, borderwidth=1, relief="solid",
+        bordercolor=OUTLINE, lightcolor=OUTLINE, darkcolor=OUTLINE,
+    )
     style.configure("Panel.TLabel", background=SURFACE)
     style.configure("PanelTitle.TLabel", background=SURFACE, font=(FONT, 18, "bold"))
     style.configure("Muted.TLabel", foreground=MUTED)
@@ -107,6 +81,8 @@ def apply_theme(window):
     for name in ("TEntry", "TCombobox"):
         style.configure(name, fieldbackground=SIDEBAR, padding=(10, 6), insertcolor=INK, arrowsize=14)
         style.map(name, fieldbackground=[("readonly", SIDEBAR)], foreground=[("readonly", INK)])
+    style.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)],
+              fieldbackground=[("readonly", SIDEBAR), ("focus", STAGE)])
     style.configure("TCheckbutton", indicatorbackground=SURFACE, indicatorforeground=ACCENT, padding=4)
     style.map("TCheckbutton", indicatorbackground=[("selected", FOCUS), ("!selected", SURFACE)])
     style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, rowheight=36, borderwidth=0)

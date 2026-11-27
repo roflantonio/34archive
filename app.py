@@ -1299,6 +1299,11 @@ def main():
     application = App(window)
     if "--smoke-test" in sys.argv:
         window.update()
+        for key in ("comics", "import", "download", "duplicates", "trash"):
+            application.show_page(key)
+            window.update()
+            if not application.pages[key][0].winfo_ismapped():
+                raise RuntimeError(f"Не удалось показать раздел {key}.")
         application.destroy()
     else:
         window.mainloop()
