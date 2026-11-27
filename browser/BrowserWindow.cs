@@ -27,6 +27,73 @@ namespace ArchiveBrowser
 
         private const string AdsCss = "[id^=ad_],[class~='ad'],[class~='advertisement']," +
             "[class*='ad-banner'],[id*='popunder'],iframe[src*='ads.']{display:none!important}";
+        private const string FeedCss = @"
+            #post-list > :has(> .postListSidebarRight) { display: none !important; }
+            #post-list > .content { flex: 1 1 0; min-width: 0; }
+            #post-list > .content > .image-list {
+                display: grid; gap: 10px;
+                grid-template-columns: repeat(auto-fill, minmax(min(100%, 162px), 1fr));
+            }
+            #post-list .image-list > .thumb { width: 100%; height: auto; min-width: 0; aspect-ratio: 1; }
+            #post-list .image-list .thumb :is(img, video) { width: 100%; height: 100%; object-fit: contain; }
+        ";
+        private const string VideoRepeatScript = @"(() => {
+            if (window !== window.top) return;
+            const loop = video => { video.loop = true; };
+            const apply = root => {
+                if (root instanceof HTMLVideoElement) loop(root);
+                root.querySelectorAll?.('video').forEach(loop);
+            };
+            new MutationObserver(records => {
+                for (const record of records)
+                    for (const added of record.addedNodes) apply(added);
+            }).observe(document, {childList: true, subtree: true});
+            document.addEventListener('play', event => {
+                if (event.target instanceof HTMLVideoElement) loop(event.target);
+            }, true);
+        })()";
+        private const string ImageViewScript = @"((mode, reveal) => {
+            const image = document.getElementById('image') ||
+                (document.contentType.startsWith('image/') ? document.querySelector('img') : null);
+            if (!(image instanceof HTMLImageElement)) return false;
+            const originals = window.archiveOriginalImageStyles ??= new WeakMap();
+            if (originals.has(image)) {
+                const original = originals.get(image);
+                if (original === null) image.removeAttribute('style');
+                else image.setAttribute('style', original);
+            }
+            if (image.parentElement?.id === 'archive-frame') image.parentElement.replaceWith(image);
+            if (mode === 'original') {
+                originals.delete(image);
+                return true;
+            }
+            if (!originals.has(image)) originals.set(image, image.getAttribute('style'));
+            if (mode === 'fit') {
+                image.style.cssText = 'display:block !important;width:auto !important;height:auto !important;' +
+                    'max-width:min(100%,calc(100vw - 16px)) !important;max-height:calc(100vh - 16px) !important;' +
+                    'object-fit:contain;margin:8px auto;';
+                if (reveal) image.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+            } else {
+                const frame = document.createElement('div');
+                frame.id = 'archive-frame';
+                frame.style.cssText = 'width:min(95vw,calc(72vh * 4 / 3));aspect-ratio:4/3;overflow:auto;margin:12px auto;';
+                image.before(frame); frame.append(image);
+                image.style.cssText = 'display:block;width:100%;height:auto;max-width:none;max-height:none;';
+                if (reveal) frame.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+            }
+            return true;
+        })";
+        private const string FeedScrollScript = @"((tab, previousTab) => {
+            const key = id => '34archive:scroll:' + id + ':' + location.pathname + location.search;
+            try {
+                const point = JSON.parse(sessionStorage.getItem(key(previousTab || tab)));
+                if (Array.isArray(point) && point.length === 2 && point.every(Number.isFinite))
+                    window.scrollTo({left: point[0], top: point[1], behavior: 'instant'});
+            } catch {}
+            window.addEventListener('pagehide', () => {
+                try { sessionStorage.setItem(key(tab), JSON.stringify([window.scrollX, window.scrollY])); } catch {}
+            }, {once: true});
+        })";
         private const string MediaScript = @"(() => {
             const video = document.querySelector('video');
             const image = document.querySelector('#image');
@@ -49,7 +116,7 @@ namespace ArchiveBrowser
         private readonly System.Windows.Forms.Timer transferTimer = new System.Windows.Forms.Timer { Interval = 150 };
         private readonly BrowserStorage storage;
         private readonly WorkspaceData workspace;
-        private readonly Rule34Client mediaClient = new Rule34Client();
+        private readonly Rule34Client mediaClient;
         private readonly TelegramUploader botClient = new TelegramUploader();
         private readonly CancellationTokenSource shutdown = new CancellationTokenSource();
         private readonly Collection collection;
@@ -61,11 +128,14 @@ namespace ArchiveBrowser
         private Button backwards;
         private Button forwards;
         private Button collect;
+        private Button frameButton;
+        private Button fitButton;
         private bool refreshing;
         private bool collecting;
         private bool closing;
         private bool framed;
         private bool smokeReachedSite;
+        private int smokeStep;
         public int TestStatus { get; private set; } = 1;
 
         private TabGroup Group => workspace.Groups[workspace.ActiveGroup];
@@ -76,6 +146,7 @@ namespace ArchiveBrowser
         {
             this.smoke = smoke;
             this.parent = parent;
+            mediaClient = smoke ? Tests.FixtureMedia() : new Rule34Client();
             storage = new BrowserStorage(directory);
             workspace = storage.ReadWorkspace();
             collection = new Collection(archive, mediaClient, botClient);
@@ -104,13 +175,20 @@ namespace ArchiveBrowser
             var button = new Button
             {
                 Text = label, AutoSize = true, Height = 30, FlatStyle = FlatStyle.Flat,
-                ForeColor = primary ? OnAccent : Ink, BackColor = primary ? Accent : ButtonColor,
                 Margin = new Padding(2, 1, 3, 1), Padding = new Padding(5, 0, 5, 0), Cursor = Cursors.Hand
             };
-            button.FlatAppearance.BorderColor = primary ? Accent : Outline;
-            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(57, 109, 67) : Color.FromArgb(185, 229, 174);
+            SetButtonHighlight(button, primary);
             button.Click += action;
             return button;
+        }
+
+        private static void SetButtonHighlight(Button button, bool highlighted)
+        {
+            button.ForeColor = highlighted ? OnAccent : Ink;
+            button.BackColor = highlighted ? Accent : ButtonColor;
+            button.FlatAppearance.BorderColor = highlighted ? Accent : Outline;
+            button.FlatAppearance.MouseOverBackColor = highlighted
+                ? Color.FromArgb(57, 109, 67) : Color.FromArgb(185, 229, 174);
         }
 
         private static FlowLayoutPanel Row()
@@ -203,7 +281,11 @@ namespace ArchiveBrowser
             tags.KeyDown += (_, e) => OnEnter(e, Search);
             actions.Controls.Add(tags);
             actions.Controls.Add(Button("По тегам", (_, __) => Search()));
-            actions.Controls.Add(Button("Кадр 4:3", async (_, __) => await ToggleFrame()));
+            frameButton = Button("Кадр 4:3", async (_, __) => await ToggleFrame());
+            fitButton = Button("Вписать в экран", async (_, __) => await ToggleFit(), workspace.FitImages);
+            UpdateFitButton();
+            actions.Controls.Add(frameButton);
+            actions.Controls.Add(fitButton);
             collect = Button("Добавить в коллекцию", async (_, __) => await AddToCollection(), primary: true);
             actions.Controls.Add(collect);
             actions.Controls.Add(Button("Telegram", (_, __) => Settings()));
@@ -283,10 +365,11 @@ namespace ArchiveBrowser
                                                                    "Access-Control-Allow-Origin: https://rule34.xxx");
                     }
                 };
-                string css = BrowserStorage.Json.Serialize(AdsCss);
+                string css = BrowserStorage.Json.Serialize(AdsCss + FeedCss);
                 await Core.AddScriptToExecuteOnDocumentCreatedAsync(
                     "document.addEventListener('DOMContentLoaded',()=>{const style=document.createElement('style');" +
                     "style.textContent=" + css + ";document.head?.append(style);});");
+                await Core.AddScriptToExecuteOnDocumentCreatedAsync(VideoRepeatScript);
                 OpenCurrent();
             }
             catch (Exception error)
@@ -324,6 +407,7 @@ namespace ArchiveBrowser
             navigating = Tab;
             navigationId = e.NavigationId;
             framed = false;
+            SetButtonHighlight(frameButton, false);
             address.Text = target;
             Status("Загрузка страницы…");
         }
@@ -353,35 +437,31 @@ namespace ArchiveBrowser
                 if (BrowserPolicy.IsFeed(url))
                     Tab.Feed = url;
                 SaveWorkspace();
-                if (smoke)
-                {
-                    string result = await Core.ExecuteScriptAsync(Tests.ReadResult);
-                    for (int attempt = 0; attempt < 20 && result != Tests.ExpectedResult; attempt++)
-                    {
-                        await Task.Delay(75);
-                        result = await Core.ExecuteScriptAsync(Tests.ReadResult);
-                    }
-                    smokeReachedSite = result == Tests.ExpectedResult && url == BrowserPolicy.Home;
-                    if (smokeReachedSite)
-                        Core.Navigate("https://outside.example/");
-                    else
-                    {
-                        File.WriteAllText(Path.Combine(Path.GetTempPath(), "34archive-browser-test.log"),
-                                          "Unexpected browser fixture result: " + result);
-                        Close();
-                    }
-                    return;
-                }
-                Status("");
                 if (BrowserPolicy.IsFeed(url))
+                {
+                    await RestoreFeedScroll(Tab);
+                    if (e.NavigationId != navigationId || !ReferenceEquals(navigating, Tab))
+                        return;
                     await ApplyMarkers();
+                }
+                else if (workspace.FitImages &&
+                         (id > 0 || BrowserPolicy.MediaExtension(url) != null))
+                    await ApplyImageView("fit", reveal: true);
                 else if (id > 0)
                 {
                     string tall = await Core.ExecuteScriptAsync(
                         "(() => {const img=document.querySelector('#image');return !!img && img.naturalWidth>0 && img.naturalHeight>=img.naturalWidth*2.2;})()");
-                    if (tall == "true" && !framed && Core.Source == url)
-                        await ToggleFrame();
+                    if (tall == "true" && !framed && !workspace.FitImages && e.NavigationId == navigationId && Core.Source == url)
+                        await ApplyImageView("frame");
                 }
+                if (e.NavigationId != navigationId || !ReferenceEquals(navigating, Tab))
+                    return;
+                if (smoke)
+                {
+                    await TestBrowserPage(url);
+                    return;
+                }
+                Status("");
             }
             catch (Exception error)
             {
@@ -393,6 +473,53 @@ namespace ArchiveBrowser
                 else
                     Status("Не удалось обновить состояние браузера.");
             }
+        }
+
+        private async Task TestBrowserPage(string url)
+        {
+            if (smokeStep == 1 && url == Tests.FixturePost)
+            {
+                if (await Core.ExecuteScriptAsync(Tests.CheckFit) != "true")
+                    throw new InvalidOperationException("Fit mode did not show the entire portrait in the viewport.");
+                await ToggleFrame();
+                if (storage.ReadWorkspace().FitImages ||
+                    await Core.ExecuteScriptAsync("!!document.getElementById('archive-frame')") != "true")
+                    throw new InvalidOperationException("Selecting 4:3 did not switch away from persistent fit mode.");
+                await ToggleFit();
+                smokeStep = 2;
+                await AddToCollection();
+                return;
+            }
+            if (url != BrowserPolicy.Home)
+                throw new InvalidOperationException("Unexpected fixture URL: " + url);
+            if (smokeStep == 2)
+            {
+                string restored = await Core.ExecuteScriptAsync("window.scrollY === " + Tests.FixtureScroll +
+                    " && document.querySelector('#fixture-post .archive-mark')?.textContent === 'Сохранено'");
+                if (restored != "true")
+                    throw new InvalidOperationException("Saving media did not restore the original feed position and mark the post.");
+                smokeReachedSite = true;
+                Core.Navigate("https://outside.example/");
+                return;
+            }
+
+            string result = await Core.ExecuteScriptAsync(Tests.ReadResult);
+            for (int attempt = 0; attempt < 20 && result != Tests.ExpectedResult; attempt++)
+            {
+                await Task.Delay(75);
+                result = await Core.ExecuteScriptAsync(Tests.ReadResult);
+            }
+            if (result != Tests.ExpectedResult || await Core.ExecuteScriptAsync(Tests.CheckFeed) != "true")
+                throw new InvalidOperationException("Unexpected browser fixture state: " + result);
+            await Core.ExecuteScriptAsync("document.body.append(Object.assign(document.createElement('video'),{id:'late-video'}))");
+            if (await Core.ExecuteScriptAsync("document.getElementById('late-video').loop") != "true")
+                throw new InvalidOperationException("Dynamically added browser video did not loop.");
+            await ToggleFit();
+            if (!storage.ReadWorkspace().FitImages)
+                throw new InvalidOperationException("Fit mode was not saved.");
+            smokeStep = 1;
+            await Core.ExecuteScriptAsync("window.scrollTo(0," + Tests.FixtureScroll +
+                ");setTimeout(() => document.getElementById('fixture-post').click(), 0);");
         }
 
         private void EnsureTab()
@@ -491,7 +618,14 @@ namespace ArchiveBrowser
 
         private void OpenTab(string target)
         {
-            Group.Tabs.Add(new TabData { Address = target });
+            var next = new TabData { Address = target };
+            if (BrowserPolicy.IsFeed(Tab.Feed) &&
+                (BrowserPolicy.PostId(target) > 0 || BrowserPolicy.MediaExtension(target) != null))
+            {
+                next.Feed = Tab.Feed;
+                next.PreviousFeedScrollKey = Tab.PreviousFeedScrollKey ?? Tab.FeedScrollKey;
+            }
+            Group.Tabs.Add(next);
             Group.ActiveTab = Group.Tabs.Count - 1;
             SaveAndOpen();
         }
@@ -556,32 +690,63 @@ namespace ArchiveBrowser
 
         private async Task ToggleFrame()
         {
-            if (Core == null || !BrowserPolicy.CanNavigate(Core.Source))
+            if (!await ApplyImageView(framed ? "original" : "frame", reveal: !framed))
+            {
+                Status("Рамка доступна после загрузки изображения.");
                 return;
+            }
+            if (workspace.FitImages && !SaveFitMode(false))
+                await ApplyImageView("fit", reveal: true);
+        }
+
+        private async Task ToggleFit()
+        {
+            if (SaveFitMode(!workspace.FitImages))
+                await ApplyImageView(workspace.FitImages ? "fit" : "original", reveal: workspace.FitImages);
+        }
+
+        private bool SaveFitMode(bool enabled)
+        {
+            bool previous = workspace.FitImages;
+            workspace.FitImages = enabled;
             try
             {
-                framed = !framed;
-                string script = framed ? @"(() => {
-                    const image = document.querySelector('#image');
-                    if (!image || image.parentElement?.id === 'archive-frame') return;
-                    const frame = document.createElement('div');
-                    frame.id = 'archive-frame';
-                    frame.style.cssText = 'width:min(95vw,calc(72vh * 4 / 3));aspect-ratio:4/3;overflow:auto;margin:12px auto;';
-                    image.before(frame); frame.append(image);
-                    image.dataset.archiveStyle = image.getAttribute('style') || '';
-                    image.style.cssText = 'display:block;width:100%;height:auto;max-width:none;max-height:none;';
-                })()" : @"(() => {
-                    const frame = document.getElementById('archive-frame');
-                    const image = frame?.querySelector('#image');
-                    if (!image) return;
-                    image.style.cssText = image.dataset.archiveStyle;
-                    frame.replaceWith(image);
-                })()";
-                await Core.ExecuteScriptAsync(script);
+                storage.SaveWorkspace(workspace);
+                UpdateFitButton();
+                return true;
+            }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+            {
+                workspace.FitImages = previous;
+                Status("Не удалось сохранить режим просмотра.");
+                return false;
+            }
+        }
+
+        private void UpdateFitButton()
+        {
+            SetButtonHighlight(fitButton, workspace.FitImages);
+            fitButton.AccessibleName = "Вписать в экран · " + (workspace.FitImages ? "включено" : "выключено");
+        }
+
+        private async Task<bool> ApplyImageView(string mode, bool reveal = false)
+        {
+            if (closing || Core == null || !BrowserPolicy.CanNavigate(Core.Source))
+                return false;
+            ulong current = navigationId;
+            try
+            {
+                string result = await Core.ExecuteScriptAsync(ImageViewScript + "('" + mode + "'," +
+                                                               (reveal ? "true" : "false") + ")");
+                if (result != "true" || current != navigationId)
+                    return false;
+                framed = mode == "frame";
+                SetButtonHighlight(frameButton, framed);
+                return true;
             }
             catch (Exception error) when (error is InvalidOperationException || error is System.Runtime.InteropServices.COMException)
             {
-                Status("Рамка доступна после загрузки изображения.");
+                return false;
             }
         }
 
@@ -601,6 +766,14 @@ namespace ArchiveBrowser
                 });})()");
         }
 
+        private Task RestoreFeedScroll(TabData tab)
+        {
+            string keys = BrowserStorage.Json.Serialize(tab.FeedScrollKey) + "," +
+                BrowserStorage.Json.Serialize(tab.PreviousFeedScrollKey);
+            tab.PreviousFeedScrollKey = null;
+            return Core.ExecuteScriptAsync(FeedScrollScript + "(" + keys + ")");
+        }
+
         private async Task AddToCollection()
         {
             if (collecting || Core == null || !BrowserPolicy.CanNavigate(Core.Source))
@@ -613,9 +786,13 @@ namespace ArchiveBrowser
             try
             {
                 string current = Core.Source;
+                TabData tab = Tab;
+                ulong origin = navigationId;
                 var post = BrowserPolicy.MediaExtension(current) != null
                     ? new SitePage { Media = current }
                     : BrowserStorage.Json.Deserialize<SitePage>(await Core.ExecuteScriptAsync(MediaScript));
+                if (!ReferenceEquals(tab, Tab) || origin != navigationId)
+                    return;
                 if (post == null || BrowserPolicy.MediaExtension(post.Media) == null)
                 {
                     Status("Откройте публикацию с фото, видео или GIF.");
@@ -623,7 +800,6 @@ namespace ArchiveBrowser
                 }
                 post.Address = current;
                 post.Id = BrowserPolicy.PostId(current);
-                TabData tab = Tab;
                 ShowTransfers(download, upload);
                 Status("Добавление в коллекцию…");
                 string result = await collection.Add(post, storage.ReadBot(), clickedAt, download, upload, shutdown.Token);
@@ -632,7 +808,7 @@ namespace ArchiveBrowser
                 if (post.Id > 0 && !workspace.Saved.Contains(post.Id))
                     workspace.Saved.Add(post.Id);
                 SaveWorkspace();
-                if (ReferenceEquals(tab, Tab) && current == Core.Source && BrowserPolicy.IsFeed(tab.Feed))
+                if (ReferenceEquals(tab, Tab) && origin == navigationId && current == Core.Source && BrowserPolicy.IsFeed(tab.Feed))
                     Navigate(tab.Feed);
                 Status(result);
             }

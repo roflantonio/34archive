@@ -5,6 +5,7 @@ const media = element("media");
 const timeline = element("timeline");
 const message = element("message");
 const play = element("play");
+const repeat = element("repeat");
 const mute = element("mute");
 const volume = element("volume");
 let testing = false;
@@ -37,6 +38,10 @@ function toggle() {
 }
 
 play.addEventListener("click", toggle);
+repeat.addEventListener("click", () => {
+  media.loop = !media.loop;
+  repeat.setAttribute("aria-pressed", String(media.loop));
+});
 media.addEventListener("click", toggle);
 for (const event of ["timeupdate", "play", "pause", "ended"]) media.addEventListener(event, update);
 media.addEventListener("playing", () => status(""));
@@ -53,6 +58,10 @@ media.addEventListener("loadedmetadata", () => {
   status("");
   update();
   if (testing) {
+    if (!media.loop || repeat.getAttribute("aria-pressed") !== "true") {
+      bridge.postMessage("repeat-failed");
+      return;
+    }
     const position = media.duration / 2;
     media.addEventListener("seeked", () => {
       if (Math.abs(media.currentTime - position) > 0.15) {
@@ -60,10 +69,21 @@ media.addEventListener("loadedmetadata", () => {
         return;
       }
       const start = media.currentTime;
+      let advanced = false;
       media.addEventListener("timeupdate", function onTime() {
-        if (media.currentTime > start + 0.1) {
+        advanced ||= media.currentTime > start + 0.1;
+        if (advanced && media.currentTime < start - 0.1) {
           media.removeEventListener("timeupdate", onTime);
-          bridge.postMessage("played");
+          repeat.click();
+          if (media.loop || repeat.getAttribute("aria-pressed") !== "false") {
+            bridge.postMessage("repeat-failed");
+            return;
+          }
+          media.addEventListener("ended", () => {
+            repeat.click();
+            const restored = media.loop && repeat.getAttribute("aria-pressed") === "true";
+            bridge.postMessage(restored ? "played" : "repeat-failed");
+          }, { once: true });
         }
       });
       media.play().catch(() => bridge.postMessage("seek-failed"));
@@ -84,7 +104,6 @@ element("speed").addEventListener("change", (event) => { media.playbackRate = Nu
 bridge.addEventListener("message", ({ data }) => {
   if (data.url) {
     testing = data.smoke;
-    media.loop = data.loop;
     media.src = data.url;
   } else if (data.waiting || data.error) {
     status(data.waiting || data.error);

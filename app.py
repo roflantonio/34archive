@@ -519,8 +519,6 @@ class App:
         ffmpeg = media_tools.ffmpeg_path()
         if ffmpeg:
             args.extend(("--ffmpeg", ffmpeg))
-        if item.category == "GIF":
-            args.append("--loop")
         try:
             process = subprocess.Popen(args)
         except OSError:

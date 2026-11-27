@@ -11,6 +11,8 @@ namespace ArchiveBrowser
 {
     public sealed class TabData
     {
+        internal string FeedScrollKey { get; } = Guid.NewGuid().ToString("N");
+        internal string PreviousFeedScrollKey { get; set; }
         public string Address { get; set; } = BrowserPolicy.Home;
         public string Title { get; set; } = "";
         public string Feed { get; set; } = "";
@@ -28,6 +30,7 @@ namespace ArchiveBrowser
     public sealed class WorkspaceData
     {
         public int ActiveGroup { get; set; }
+        public bool FitImages { get; set; }
         public List<long> Viewed { get; set; } = new List<long>();
         public List<long> Saved { get; set; } = new List<long>();
         public List<TabGroup> Groups { get; set; } = new List<TabGroup>();

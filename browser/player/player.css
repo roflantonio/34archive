@@ -39,6 +39,9 @@ button:hover, select:hover { background: #b9e5ae; }
 button:disabled { opacity: .5; cursor: default; }
 #play { color: #f4faf1; background: #254f2d; font-weight: 700; }
 #play:hover:not(:disabled) { background: #396d43; }
+#repeat { white-space: nowrap; }
+#repeat[aria-pressed="true"] { color: #f4faf1; background: #254f2d; }
+#repeat[aria-pressed="true"]:hover { background: #396d43; }
 #time { color: #304c36; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #volume { width: min(16vw, 105px); }
 .spacer { flex: 1; }

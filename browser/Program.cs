@@ -39,8 +39,7 @@ namespace ArchiveBrowser
                 Application.SetCompatibleTextRenderingDefault(false);
                 if (player)
                 {
-                    using (var window = new PlayerWindow(playerFile, ValueAfter(arguments, "--ffmpeg"), directory,
-                                                         Array.IndexOf(arguments, "--loop") >= 0, smoke, parent))
+                    using (var window = new PlayerWindow(playerFile, ValueAfter(arguments, "--ffmpeg"), directory, smoke, parent))
                     using (var timer = new System.Windows.Forms.Timer { Interval = 29000 })
                     {
                         if (smoke)
@@ -107,8 +106,18 @@ namespace ArchiveBrowser
         private const string ExternalApi = "https://cdn.example/api/data";
         private const string ExternalFrame = "https://widget.example/embed";
         private const string AdScript = "https://ads.example/creative.js";
-        private const string Feed = "<!doctype html><html><head><title>Rule34 fixture</title></head>" +
+        internal const string FixturePost = "https://rule34.xxx/index.php?page=post&s=view&id=54";
+        private const string FixtureImage = "https://rule34.xxx/test-image.jpg";
+        internal const int FixtureScroll = 1077;
+        private static readonly string Feed = "<!doctype html><html><head><title>Rule34 fixture</title>" +
+            "<style>body{min-height:3200px}#post-list{display:flex}.sidebar{width:180px}" +
+            ".postListSidebarRight{width:170px}.thumb{display:block;width:200px;height:200px}</style></head>" +
             "<body><main id='embedded-source'>Rule34 fixture</main>" +
+            "<div id='post-list'><div class='sidebar'>Tags</div><div class='content'><div class='image-list'>" +
+            "<span class='thumb'><a id='fixture-post' href='" + FixturePost + "'>Post</a></span>" +
+            string.Concat(Enumerable.Repeat("<span class='thumb'>Preview</span>", 11)) +
+            "</div></div><span><div class='postListSidebarRight'></div></span></div>" +
+            "<video id='fixture-video'></video>" +
             "<script>addEventListener('message',e=>{if(e.origin==='https://widget.example')window.fixtureFrame=e.data;});" +
             "fetch('" + ExternalApi + "').then(r=>r.json()).then(r=>window.fixtureApi=r.result).catch(()=>{});</script>" +
             "<script src='" + ExternalScript + "'></script><script src='" + AdScript + "'></script>" +
@@ -116,6 +125,25 @@ namespace ArchiveBrowser
         internal const string ReadResult = "[document.getElementById('embedded-source')?.textContent," +
             "window.fixtureExternal,window.fixtureApi,window.fixtureFrame,window.fixtureAd?'ad':'blocked'].join('|')";
         internal const string ExpectedResult = "\"Rule34 fixture|script|api|frame|blocked\"";
+        internal const string CheckFeed = @"(() => {
+            const grid = document.querySelector('.image-list');
+            const styles = getComputedStyle(grid);
+            const sidebar = document.querySelector('.postListSidebarRight').parentElement;
+            const expected = Math.floor((grid.clientWidth + 10) / 172);
+            return getComputedStyle(sidebar).display === 'none' && styles.display === 'grid' &&
+                expected > 1 && styles.gridTemplateColumns.split(' ').length === expected &&
+                document.getElementById('fixture-video').loop;
+        })()";
+        internal const string CheckFit = @"(() => {
+            const image = document.getElementById('image');
+            const box = image.getBoundingClientRect();
+            return image.naturalHeight > innerHeight && box.height > 0 &&
+                box.top >= 0 && box.bottom <= innerHeight && box.width <= innerWidth &&
+                Math.abs(box.width / box.height - image.naturalWidth / image.naturalHeight) < 0.01 &&
+                !document.getElementById('archive-frame');
+        })()";
+
+        internal static Rule34Client FixtureMedia() => new Rule34Client(new RecordedMedia());
 
         internal static string Resource(string address, out string mime)
         {
@@ -124,6 +152,13 @@ namespace ArchiveBrowser
                 case BrowserPolicy.Home:
                     mime = "text/html";
                     return Feed;
+                case FixturePost:
+                    mime = "text/html";
+                    return "<!doctype html><img id='image' src='" + FixtureImage + "' style='display:inline'>";
+                case FixtureImage:
+                    mime = "image/svg+xml";
+                    return "<svg xmlns='http://www.w3.org/2000/svg' width='800' height='2400'>" +
+                        "<rect width='800' height='2400' fill='green'/></svg>";
                 case ExternalScript:
                     mime = "text/javascript";
                     return "window.fixtureExternal='script';";
@@ -179,13 +214,14 @@ namespace ArchiveBrowser
                    "legacy credentials removed from tab URLs");
 
             var storage = new BrowserStorage(Path.Combine(directory, "state"));
-            var workspace = new WorkspaceData();
+            var workspace = new WorkspaceData { FitImages = true };
             workspace.Groups.Add(new TabGroup { Name = "Посмотреть позже" });
             workspace.Groups[0].Tabs.Add(new TabData { Address = post.Address });
             workspace.Viewed.Add(32);
             storage.SaveWorkspace(workspace);
             var loaded = storage.ReadWorkspace();
-            Assert(loaded.Groups[0].Name == "Посмотреть позже" && loaded.Viewed[0] == 32, "persistent workspace");
+            Assert(loaded.Groups[0].Name == "Посмотреть позже" && loaded.Viewed[0] == 32 && loaded.FitImages,
+                   "persistent workspace and fit mode");
 
             string image = Path.Combine(directory, "sample.jpg");
             File.WriteAllBytes(image, new byte[] { 1, 2, 3 });

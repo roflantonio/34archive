@@ -19,7 +19,6 @@ namespace ArchiveBrowser
         private readonly string ffmpeg;
         private readonly string profile;
         private readonly string tempFolder;
-        private readonly bool loop;
         private readonly bool smoke;
         private string allowedMedia;
         private string mediaPath;
@@ -29,14 +28,13 @@ namespace ArchiveBrowser
         private bool closing;
         internal int ExitStatus { get; private set; }
 
-        internal PlayerWindow(string path, string ffmpeg, string profile, bool loop, bool smoke, IntPtr parent)
+        internal PlayerWindow(string path, string ffmpeg, string profile, bool smoke, IntPtr parent)
         {
             sourceFile = Path.GetFullPath(path);
             if (!File.Exists(sourceFile) || (File.GetAttributes(sourceFile) & FileAttributes.ReparsePoint) != 0)
                 throw new FileNotFoundException("Файл для просмотра отсутствует.");
             this.ffmpeg = ffmpeg;
             this.profile = profile;
-            this.loop = loop;
             this.smoke = smoke;
             ExitStatus = smoke ? 1 : 0;
             tempFolder = Path.Combine(Path.GetTempPath(), "34archive-player-" + Guid.NewGuid().ToString("N"));
@@ -141,6 +139,9 @@ namespace ArchiveBrowser
                         case "seek-failed" when smoke:
                             Fail("The embedded player did not seek to the requested time.");
                             break;
+                        case "repeat-failed" when smoke:
+                            Fail("The embedded player did not toggle repeat.");
+                            break;
                     }
                 }
                 catch (Exception error)
@@ -169,7 +170,7 @@ namespace ArchiveBrowser
         {
             mediaPath = path;
             allowedMedia = "https://" + PlayerHost + "/media/" + Guid.NewGuid().ToString("N");
-            Send(new { url = allowedMedia, loop, smoke });
+            Send(new { url = allowedMedia, smoke });
         }
 
         private async Task ConvertAndLoad()

@@ -1,4 +1,4 @@
-"""Check decoding, seeking and playback in WebView2 docked in a Tk window."""
+"""Check decoding, seeking, playback and repeat in WebView2 docked in a Tk window."""
 
 import subprocess
 import sys
@@ -10,12 +10,10 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 
 
-def play(window, frame, browser, movie, ffmpeg=None, loop=False):
+def play(window, frame, browser, movie, ffmpeg=None):
     arguments = [str(browser), "--self-test", "--player", str(movie), "--parent", str(frame.winfo_id())]
     if ffmpeg:
         arguments.extend(("--ffmpeg", str(ffmpeg)))
-    if loop:
-        arguments.append("--loop")
     process = subprocess.Popen(arguments)
     try:
         deadline = time.monotonic() + 42
@@ -23,8 +21,8 @@ def play(window, frame, browser, movie, ffmpeg=None, loop=False):
             window.update()
             time.sleep(0.02)
         if process.poll() != 0:
-            raise RuntimeError(f"Playback or seeking failed · {movie.name}")
-        print(f"Played and sought · {movie.name}")
+            raise RuntimeError(f"Playback, seeking or repeat failed · {movie.name}")
+        print(f"Played, sought and repeated · {movie.name}")
     finally:
         if process.poll() is None:
             process.terminate()
@@ -59,7 +57,7 @@ def main():
             frames = [Image.new("RGB", (114, 160), color) for color in colors]
             frames[0].save(gif, save_all=True, append_images=frames[1:], duration=350, loop=0)
             play(window, frame, browser, video)
-            play(window, frame, browser, gif, ffmpeg, loop=True)
+            play(window, frame, browser, gif, ffmpeg)
             play(window, frame, browser, legacy, ffmpeg)
     finally:
         window.destroy()
