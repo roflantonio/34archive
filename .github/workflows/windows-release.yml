@@ -3,7 +3,7 @@ name: Windows release
 on:
   push:
     branches: [main]
-    paths: [VERSION, .github/workflows/windows-release.yml]
+    paths: [VERSION, .github/workflows/windows-release.yml, browser/PlayerWindow.cs]
   workflow_dispatch:
 
 permissions:
@@ -68,17 +68,18 @@ jobs:
           python tests/dock_browser_ui.py dist/browser/34archive.Browser.exe
           if ($LASTEXITCODE -ne 0) {
             $log = Join-Path $env:TEMP '34archive-browser-test.log'
-            if (Test-Path $log) { Get-Content $log }
+            if (Test-Path $log) { Get-Content -Encoding utf8 $log }
             throw "34archive embedded browser test failed"
           }
       - name: Test the embedded media player
         timeout-minutes: 4
         shell: pwsh
         run: |
+          $env:PYTHONIOENCODING = "utf-8"
           python tests/dock_player_ui.py dist/browser/34archive.Browser.exe dist/media/ffmpeg.exe
           if ($LASTEXITCODE -ne 0) {
             $log = Join-Path $env:TEMP '34archive-player-test.log'
-            if (Test-Path $log) { Get-Content $log }
+            if (Test-Path $log) { Get-Content -Encoding utf8 $log }
             throw "34archive embedded player test failed"
           }
       - name: Package the application

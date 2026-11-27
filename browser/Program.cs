@@ -46,7 +46,7 @@ namespace ArchiveBrowser
                         {
                             timer.Tick += (_, __) =>
                             {
-                                File.WriteAllText(errorLog, "The player did not report playback.");
+                                File.AppendAllText(errorLog, "The player did not report playback.");
                                 window.Close();
                             };
                             timer.Start();

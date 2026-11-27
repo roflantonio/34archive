@@ -318,7 +318,13 @@ class App:
         bar = ttk.Frame(player, padding=(12, 8))
         bar.pack(fill="x")
         ttk.Button(bar, text="Закрыть", command=player.destroy).pack(side="right")
-        ttk.Label(bar, text=item.name, width=72, anchor="w").pack(side="left", fill="x", expand=True)
+        def fullscreen(_=None):
+            player.attributes("-fullscreen", not player.attributes("-fullscreen"))
+
+        ttk.Button(bar, text="⛶ Во весь экран", command=fullscreen).pack(side="right", padx=5)
+        player.bind("<F11>", fullscreen)
+        player.bind("<Escape>", lambda _: player.attributes("-fullscreen", False))
+        ttk.Label(bar, text=item.name, width=1, anchor="w").pack(side="left", fill="x", expand=True)
         surface = tk.Frame(player, bg=BG, bd=0, highlightthickness=0)
         surface.pack(fill="both", expand=True)
         surface.update_idletasks()

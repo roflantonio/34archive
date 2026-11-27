@@ -43,7 +43,7 @@ media.addEventListener("playing", () => status(""));
 media.addEventListener("error", () => {
   ready = false;
   play.disabled = timeline.disabled = true;
-  bridge.postMessage("unsupported");
+  bridge.postMessage("unsupported:" + media.error?.message);
 });
 media.addEventListener("loadedmetadata", () => {
   ready = true;
@@ -81,11 +81,6 @@ mute.addEventListener("click", () => {
 });
 volume.addEventListener("input", () => { media.volume = Number(volume.value); });
 element("speed").addEventListener("change", (event) => { media.playbackRate = Number(event.target.value); });
-element("full").addEventListener("click", () => {
-  const change = document.fullscreenElement ? document.exitFullscreen() : element("player").requestFullscreen();
-  change.catch(() => {});
-});
-
 bridge.addEventListener("message", ({ data }) => {
   if (data.url) {
     testing = data.smoke;

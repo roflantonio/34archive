@@ -77,26 +77,38 @@ namespace ArchiveBrowser
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreHostObjectsAllowed = false;
-            core.SetVirtualHostNameToFolderMapping(PlayerHost, Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "player"),
-                                                  CoreWebView2HostResourceAccessKind.Deny);
             core.NavigationStarting += (_, args) => args.Cancel = args.Uri != Source;
             core.FrameNavigationStarting += (_, args) => args.Cancel = true;
             core.NewWindowRequested += (_, args) => args.Handled = true;
             core.DownloadStarting += (_, args) => args.Cancel = true;
+            core.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
+            core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
                                                CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += (_, args) =>
             {
                 string url = args.Request.Uri;
-                if (url == allowedMedia)
+                try
                 {
-                    try { args.Response = PlayerMedia.Respond(environment, mediaPath, args.Request); }
-                    catch (IOException) { args.Response = environment.CreateWebResourceResponse(null, 404, "Not Found", ""); }
-                    catch (UnauthorizedAccessException) { args.Response = environment.CreateWebResourceResponse(null, 403, "Forbidden", ""); }
+                    if (url == allowedMedia)
+                    {
+                        args.Response = PlayerMedia.Respond(environment, mediaPath, args.Request);
+                        Record($"Media {args.Request.Method} → {args.Response.StatusCode}");
+                    }
+                    else if (url == Source)
+                        args.Response = ReadAsset(environment, "index.html", "text/html");
+                    else if (url == "https://" + PlayerHost + "/player.js")
+                        args.Response = ReadAsset(environment, "player.js", "text/javascript");
+                    else if (url == "https://" + PlayerHost + "/player.css")
+                        args.Response = ReadAsset(environment, "player.css", "text/css");
+                    else
+                        args.Response = environment.CreateWebResourceResponse(null, 403, "Forbidden", "");
                 }
-                else if (url != Source && url != "https://" + PlayerHost + "/player.js"
-                    && url != "https://" + PlayerHost + "/player.css")
-                    args.Response = environment.CreateWebResourceResponse(null, 403, "Forbidden", "");
+                catch (Exception error)
+                {
+                    Record(error.ToString());
+                    args.Response = environment.CreateWebResourceResponse(null, 500, "Local media error", "");
+                }
             };
             core.WebMessageReceived += async (_, args) =>
             {
@@ -104,19 +116,23 @@ namespace ArchiveBrowser
                     return;
                 try
                 {
-                    switch (args.TryGetWebMessageAsString())
+                    string message = args.TryGetWebMessageAsString();
+                    Record(message);
+                    if (message.StartsWith("unsupported:", StringComparison.Ordinal))
+                    {
+                        if (attemptedConversion)
+                            Fail("Этот файл не удалось воспроизвести.");
+                        else
+                            await ConvertAndLoad();
+                        return;
+                    }
+                    switch (message)
                     {
                         case "ready":
                             if (Path.GetExtension(sourceFile).Equals(".gif", StringComparison.OrdinalIgnoreCase))
                                 await ConvertAndLoad();
                             else
                                 LoadMedia(sourceFile);
-                            break;
-                        case "unsupported":
-                            if (attemptedConversion)
-                                Fail("Этот файл не удалось воспроизвести.");
-                            else
-                                await ConvertAndLoad();
                             break;
                         case "played" when smoke:
                             ExitStatus = 0;
@@ -133,6 +149,20 @@ namespace ArchiveBrowser
                 }
             };
             core.Navigate(Source);
+        }
+
+        private static CoreWebView2WebResourceResponse ReadAsset(CoreWebView2Environment environment, string name,
+                                                                 string contentType)
+        {
+            string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "player", name);
+            var content = new MemoryStream(File.ReadAllBytes(path));
+            return environment.CreateWebResourceResponse(content, 200, "OK", $"Content-Type: {contentType}; charset=utf-8");
+        }
+
+        private void Record(string detail)
+        {
+            if (smoke)
+                File.AppendAllText(Path.Combine(Path.GetTempPath(), "34archive-player-test.log"), detail + Environment.NewLine);
         }
 
         private void LoadMedia(string path)
@@ -199,7 +229,7 @@ namespace ArchiveBrowser
                 return;
             if (smoke)
             {
-                File.WriteAllText(Path.Combine(Path.GetTempPath(), "34archive-player-test.log"), detail);
+                Record(detail);
                 BeginInvoke(new Action(Close));
             }
             else if (view.CoreWebView2 != null)
