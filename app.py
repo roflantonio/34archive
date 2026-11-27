@@ -25,7 +25,7 @@ import media_tools
 from comics_view import ComicsView
 import telegram_archive as telegram
 from appearance import (
-    ACCENT, BG, FONT, HEADER, INK, MUTED, OUTLINE, SIDEBAR, STAGE, SURFACE,
+    ACCENT, BG, FOCUS, FONT, HEADER, INK, MEDIA_INK, MUTED, OUTLINE, SIDEBAR, STAGE, SURFACE,
     Navigation, Sounds, apply_theme, nav_icon, set_fullscreen, viewer_chrome,
 )
 from storage import (
@@ -212,7 +212,7 @@ class App:
         header.pack(fill="x")
         logo = tk.Canvas(header, width=42, height=39, bg=HEADER, bd=0, highlightthickness=0)
         logo.pack(side="left", padx=(0, 10))
-        logo.create_rectangle(3, 7, 38, 32, fill="#194655", outline=ACCENT, width=2)
+        logo.create_rectangle(3, 7, 38, 32, fill=FOCUS, outline=ACCENT, width=2)
         logo.create_line(3, 13, 38, 13, fill=ACCENT, width=2)
         logo.create_polygon(16, 17, 16, 28, 28, 22.5, fill=ACCENT, outline="")
         tk.Label(header, text="34archive", bg=HEADER, fg=INK, font=(FONT, 20, "bold")).pack(side="left")
@@ -687,7 +687,7 @@ class App:
             ttk.Label(right, text=label, style="Panel.TLabel").pack(anchor="w", pady=(4, 1))
             caption = ttk.Label(right, text="—", style="Muted.Panel.TLabel", wraplength=310)
             caption.pack(anchor="w")
-            picture = ttk.Label(right, text="", anchor="center", background=STAGE)
+            picture = ttk.Label(right, text="", anchor="center", background=STAGE, foreground=MEDIA_INK)
             picture.pack(fill="both", expand=True)
             self.preview_labels.append(picture)
             self.preview_names.append(caption)
@@ -917,7 +917,7 @@ class App:
         box = ttk.Frame(popup, padding=12)
         box.pack(fill="both", expand=True)
         names = tk.Listbox(
-            box, exportselection=False, bg=SURFACE, fg=INK, selectbackground="#334f6b", selectforeground=INK,
+            box, exportselection=False, bg=SURFACE, fg=INK, selectbackground=FOCUS, selectforeground=INK,
         )
         scrollbar = ttk.Scrollbar(box, orient="vertical", command=names.yview)
         names.configure(yscrollcommand=scrollbar.set)

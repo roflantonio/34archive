@@ -18,19 +18,23 @@ except ImportError:
     winsound = None
 
 
-BG = "#102733"
-SIDEBAR = "#0a1d28"
-SURFACE = "#153443"
-CARD = "#193e4e"
-OUTLINE = "#2b5363"
-INK = "#eef7fa"
-MUTED = "#a4bec9"
-ACCENT = "#65dceb"
-ON_ACCENT = "#08202a"
-FOCUS = "#1c586a"
-STAGE = "#071923"
-HEADER = "#091b25"
-WARNING = "#ffb9a9"
+BG = "#A8E29F"
+SIDEBAR = "#C5EDBB"
+SURFACE = "#E6F5E0"
+CARD = "#D7EFD0"
+FIELD = "#F3FAEF"
+OUTLINE = "#658C5D"
+INK = "#18321E"
+MUTED = "#304C36"
+ACCENT = "#254F2D"
+ON_ACCENT = "#F4FAF1"
+HOVER = "#B9E5AE"
+FOCUS = "#91CD84"
+STAGE = "#14271A"
+MEDIA_INK = "#F4FAF1"
+MEDIA_MUTED = "#D3E7D1"
+HEADER = "#D7F2CF"
+WARNING = "#8A3129"
 FONT = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
 
 
@@ -57,13 +61,13 @@ def apply_theme(window):
         padding=(13, 7), anchor="center", width=0, focusthickness=1,
     )
     style.map(
-        "TButton", background=[("disabled", SIDEBAR), ("pressed", FOCUS), ("active", "#245569")],
+        "TButton", background=[("disabled", SIDEBAR), ("pressed", FOCUS), ("active", HOVER)],
         foreground=[("disabled", MUTED)], bordercolor=[("focus", ACCENT)],
     )
     style.configure("Compact.TButton", font=(FONT, 9, "bold"), padding=(8, 4))
     style.configure("Accent.TButton", font=(FONT, 11, "bold"), background=ACCENT, bordercolor=ACCENT)
     style.map(
-        "Accent.TButton", background=[("disabled", SIDEBAR), ("pressed", "#7fefef"), ("active", "#91edf6")],
+        "Accent.TButton", background=[("disabled", SIDEBAR), ("pressed", "#234D2D"), ("active", "#396D43")],
         foreground=[("disabled", MUTED), ("!disabled", ON_ACCENT)],
         bordercolor=[("disabled", OUTLINE), ("focus", INK)],
     )
@@ -79,10 +83,10 @@ def apply_theme(window):
     style.configure("Muted.Panel.TLabel", background=SURFACE, foreground=MUTED)
     style.configure("Attention.Panel.TLabel", background=SURFACE, foreground=WARNING)
     for name in ("TEntry", "TCombobox"):
-        style.configure(name, fieldbackground=SIDEBAR, padding=(10, 6), insertcolor=INK, arrowsize=14)
-        style.map(name, fieldbackground=[("readonly", SIDEBAR)], foreground=[("readonly", INK)])
-    style.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)],
-              fieldbackground=[("readonly", SIDEBAR), ("focus", STAGE)])
+        style.configure(name, fieldbackground=FIELD, padding=(10, 6), insertcolor=INK, arrowsize=14,
+                        selectbackground=FOCUS, selectforeground=INK)
+        style.map(name, fieldbackground=[("readonly", FIELD)], foreground=[("readonly", INK)])
+    style.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
     style.configure("TCheckbutton", indicatorbackground=SURFACE, indicatorforeground=ACCENT, padding=4)
     style.map("TCheckbutton", indicatorbackground=[("selected", FOCUS), ("!selected", SURFACE)])
     style.configure("Treeview", background=SURFACE, fieldbackground=SURFACE, rowheight=36, borderwidth=0)

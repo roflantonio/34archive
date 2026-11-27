@@ -16,10 +16,14 @@ namespace ArchiveBrowser
 {
     internal sealed class BrowserWindow : Form
     {
-        private static readonly Color Background = Color.FromArgb(10, 29, 40);
-        private static readonly Color PanelColor = Color.FromArgb(21, 52, 67);
-        private static readonly Color Ink = Color.FromArgb(238, 247, 250);
-        private static readonly Color Accent = Color.FromArgb(101, 220, 235);
+        private static readonly Color Background = Color.FromArgb(168, 226, 159);
+        private static readonly Color ButtonColor = Color.FromArgb(215, 239, 208);
+        private static readonly Color Outline = Color.FromArgb(101, 140, 93);
+        internal static readonly Color PanelColor = Color.FromArgb(230, 245, 224);
+        internal static readonly Color FieldColor = Color.FromArgb(243, 250, 239);
+        internal static readonly Color Ink = Color.FromArgb(24, 50, 30);
+        internal static readonly Color Accent = Color.FromArgb(37, 79, 45);
+        internal static readonly Color OnAccent = Color.FromArgb(244, 250, 241);
 
         private const string AdsCss = "[id^=ad_],[class~='ad'],[class~='advertisement']," +
             "[class*='ad-banner'],[id*='popunder'],iframe[src*='ads.']{display:none!important}";
@@ -95,10 +99,11 @@ namespace ArchiveBrowser
             var button = new Button
             {
                 Text = label, AutoSize = true, Height = 30, FlatStyle = FlatStyle.Flat,
-                ForeColor = primary ? Color.FromArgb(8, 32, 42) : Ink, BackColor = primary ? Accent : PanelColor,
+                ForeColor = primary ? OnAccent : Ink, BackColor = primary ? Accent : ButtonColor,
                 Margin = new Padding(2, 1, 3, 1), Padding = new Padding(5, 0, 5, 0), Cursor = Cursors.Hand
             };
-            button.FlatAppearance.BorderColor = Color.FromArgb(43, 83, 99);
+            button.FlatAppearance.BorderColor = primary ? Accent : Outline;
+            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(57, 109, 67) : Color.FromArgb(185, 229, 174);
             button.Click += action;
             return button;
         }
@@ -133,7 +138,7 @@ namespace ArchiveBrowser
                 work.Controls.Add(logo);
             }
             groups.Margin = new Padding(6, 3, 4, 0);
-            groups.BackColor = Background;
+            groups.BackColor = FieldColor;
             groups.ForeColor = Ink;
             groups.FlatStyle = FlatStyle.Flat;
             groups.SelectedIndexChanged += (_, __) =>
@@ -176,7 +181,7 @@ namespace ArchiveBrowser
             navigation.Controls.Add(Button("↻", (_, __) => OpenCurrent()), 2, 0);
             navigation.Controls.Add(Button("Лента", (_, __) => Navigate(BrowserPolicy.Home)), 3, 0);
             address.Margin = new Padding(3, 4, 4, 0);
-            address.BackColor = Background;
+            address.BackColor = FieldColor;
             address.ForeColor = Ink;
             address.AccessibleName = "Адрес страницы";
             address.KeyDown += (_, e) => OnEnter(e, GoToAddress);
@@ -185,7 +190,7 @@ namespace ArchiveBrowser
             root.Controls.Add(navigation, 0, 2);
 
             var actions = Row();
-            tags.BackColor = Background;
+            tags.BackColor = FieldColor;
             tags.ForeColor = Ink;
             tags.AccessibleName = "Поиск по тегам";
             tags.Margin = new Padding(2, 3, 3, 0);
@@ -200,7 +205,7 @@ namespace ArchiveBrowser
             root.Controls.Add(actions, 0, 3);
             root.Controls.Add(web, 0, 4);
             status.Padding = new Padding(7, 1, 0, 0);
-            status.ForeColor = Color.FromArgb(164, 190, 201);
+            status.ForeColor = Color.FromArgb(48, 76, 54);
             root.Controls.Add(status, 0, 5);
             Controls.Add(root);
         }
@@ -229,7 +234,7 @@ namespace ArchiveBrowser
                 Core.Settings.IsWebMessageEnabled = false;
                 Core.Settings.IsStatusBarEnabled = false;
                 Core.Settings.IsSwipeNavigationEnabled = false;
-                Core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
+                Core.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Light;
                 Core.NavigationStarting += OnNavigationStarting;
                 Core.NavigationCompleted += OnNavigationCompleted;
                 Core.FrameNavigationStarting += (_, e) => e.Cancel = !BrowserPolicy.CanOpenFrame(e.Uri, e.IsUserInitiated);
@@ -575,7 +580,7 @@ namespace ArchiveBrowser
                     const mark=document.createElement('span');
                     mark.className='archive-mark';
                     mark.textContent=saved.has(id)?'Сохранено':'Просмотрено';
-                    mark.style.cssText='position:absolute;top:5px;left:5px;z-index:5;border-radius:5px;background:#201944;color:#fff;font:11px Segoe UI;padding:2px 5px';
+                    mark.style.cssText='position:absolute;top:5px;left:5px;z-index:5;border-radius:5px;background:#254f2d;color:#f4faf1;font:11px Segoe UI;padding:2px 5px';
                     link.style.position='relative';link.style.display='inline-block';link.append(mark);
                 });})()");
         }
@@ -697,6 +702,8 @@ namespace ArchiveBrowser
         public GroupDialog(string title, string[] choices = null)
         {
             Text = title;
+            BackColor = BrowserWindow.PanelColor;
+            ForeColor = BrowserWindow.Ink;
             ClientSize = new Size(300, 102);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -709,6 +716,8 @@ namespace ArchiveBrowser
             }
             Control field = choices == null ? (Control)text : list;
             field.Dock = DockStyle.Top;
+            field.BackColor = BrowserWindow.FieldColor;
+            field.ForeColor = BrowserWindow.Ink;
             panel.Controls.Add(field, 0, 0);
             var save = new Button { Text = "Готово", AutoSize = true, Anchor = AnchorStyles.Right };
             save.Click += (_, __) =>
@@ -733,6 +742,8 @@ namespace ArchiveBrowser
         public BotDialog(BotSettings settings)
         {
             Text = "Telegram · отправка в канал";
+            BackColor = BrowserWindow.PanelColor;
+            ForeColor = BrowserWindow.Ink;
             ClientSize = new Size(535, 188);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -740,6 +751,8 @@ namespace ArchiveBrowser
             MinimizeBox = false;
             token.Text = settings.Token;
             channel.Text = settings.Chat;
+            token.BackColor = channel.BackColor = BrowserWindow.FieldColor;
+            token.ForeColor = channel.ForeColor = BrowserWindow.Ink;
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(15), ColumnCount = 2, RowCount = 4 };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 74));

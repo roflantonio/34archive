@@ -6,7 +6,7 @@ from tkinter import ttk
 
 from PIL import Image, ImageOps, ImageTk
 
-from appearance import BG, MUTED, OUTLINE, STAGE, viewer_chrome
+from appearance import BG, MEDIA_MUTED, OUTLINE, STAGE, viewer_chrome
 
 AUTO = "Авто"
 WHOLE = "Целиком"
@@ -107,7 +107,7 @@ class PictureViewer:
         self.scrollbar = ttk.Scrollbar(self.frame, orient="vertical", command=self.scrollbar_action)
         self.canvas.configure(yscrollcommand=self.offset_changed)
         self.tile = self.canvas.create_image(0, 0, anchor="nw")
-        self.message = self.canvas.create_text(0, 0, fill=MUTED, text="", justify="center")
+        self.message = self.canvas.create_text(0, 0, fill=MEDIA_MUTED, text="", justify="center")
         self.canvas.bind("<MouseWheel>", lambda event: self.scroll_by(-3 if event.delta > 0 else 3))
         self.canvas.bind("<Button-4>", lambda _: self.scroll_by(-3))
         self.canvas.bind("<Button-5>", lambda _: self.scroll_by(3))

@@ -14,9 +14,9 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import font, ttk
 
-from PIL import Image, ImageOps, ImageTk
+from PIL import Image, ImageColor, ImageOps, ImageTk
 
-from appearance import ACCENT, BG, FONT, INK, MUTED, OUTLINE, SIDEBAR, STAGE, SURFACE
+from appearance import ACCENT, BG, FOCUS, FONT, INK, MEDIA_INK, MEDIA_MUTED, MUTED, OUTLINE, SIDEBAR, STAGE, SURFACE
 from duplicates import STILL_EXTENSIONS, media_paths
 from media_tools import video_poster
 from picture_viewer import PictureViewer
@@ -149,7 +149,7 @@ def cover_image(item, size):
     cover.alpha_composite(image)
     width, height = size
     shade_height = min(88, height)
-    shade = Image.new("RGBA", (width, shade_height), "#04111b")
+    shade = Image.new("RGBA", (width, shade_height), STAGE)
     values = bytes(round(248 * (row / max(1, shade_height - 29)) ** 0.9) if row < shade_height - 29 else 248
                    for row in range(shade_height))
     shade.putalpha(Image.frombytes("L", (1, shade_height), values).resize(shade.size))
@@ -160,12 +160,14 @@ def cover_image(item, size):
 def shelf_background():
     """A small gradient scaled to the viewport, independent of the scrolled cards."""
     width, height = 100, 72
+    base = ImageColor.getrgb(BG)
+    highlight = ImageColor.getrgb(SURFACE)
     pixels = []
     for y in range(height):
         for x in range(width):
             distance = ((x / width - 0.19) ** 2 * 0.82 + (y / height - 0.05) ** 2 * 0.64)
-            light = math.exp(-3.4 * distance)
-            pixels.append((round(8 + 11 * light), round(26 + 46 * light), round(37 + 48 * light)))
+            light = 0.56 * math.exp(-3.4 * distance)
+            pixels.append(tuple(round(channel + (target - channel) * light) for channel, target in zip(base, highlight)))
     return Image.frombytes("RGB", (width, height), bytes(channel for pixel in pixels for channel in pixel))
 
 
@@ -203,7 +205,8 @@ class Gallery:
         self.preview_timer = self.page.after(36, self.read_previews)
         self.resize_timer = None
         self.viewport_size = None
-        self.file_menu = tk.Menu(page, tearoff=False, bg=SIDEBAR, fg=INK, activebackground=OUTLINE)
+        self.file_menu = tk.Menu(page, tearoff=False, bg=SIDEBAR, fg=INK,
+                                 activebackground=FOCUS, activeforeground=INK)
         self.file_menu.add_command(label="В корзину…")
 
         categories = ttk.Frame(page)
@@ -460,19 +463,19 @@ class Gallery:
         image_id = card.create_image(0, 0, anchor="nw")
         if item.is_playable:
             x, y = width // 2, (height - 46) // 2
-            card.create_oval(x - 21, y - 21, x + 21, y + 21, fill=STAGE, outline=MUTED)
-            card.create_polygon(x - 5, y - 9, x - 5, y + 9, x + 10, y, fill=INK)
+            card.create_oval(x - 21, y - 21, x + 21, y + 21, fill=STAGE, outline=MEDIA_MUTED)
+            card.create_polygon(x - 5, y - 9, x - 5, y + 9, x + 10, y, fill=MEDIA_INK)
         else:
             placeholder = card.create_text(width // 2, (height - 46) // 2,
-                                           text=item.path.suffix[1:].upper(), fill=MUTED, font=(FONT, 13))
+                                           text=item.path.suffix[1:].upper(), fill=MEDIA_MUTED, font=(FONT, 13))
             card.itemconfigure(placeholder, tags="placeholder")
         badge = "ВИДЕО" if item.category == "Видео" else "GIF" if item.is_playable else ""
         if badge:
             card.create_rectangle(9, 9, 73 if badge == "ВИДЕО" else 46, 33, fill=STAGE, width=0)
-            card.create_text(17, 21, text=badge, fill=ACCENT, font=(FONT, 9, "bold"), anchor="w")
+            card.create_text(17, 21, text=badge, fill=BG, font=(FONT, 9, "bold"), anchor="w")
         card.create_text(12, height - 35, text=self.fit_caption(item.tile_name, width - 24),
-                         fill=INK, font=self.caption_font, anchor="w")
-        card.create_text(12, height - 15, text=item.day, fill=MUTED, font=(FONT, 9), anchor="w")
+                         fill=MEDIA_INK, font=self.caption_font, anchor="w")
+        card.create_text(12, height - 15, text=item.day, fill=MEDIA_MUTED, font=(FONT, 9), anchor="w")
         actions = tk.Frame(card, bg=STAGE)
         card.create_window(width - 9, 9, window=actions, anchor="ne")
         if item.is_photo:
