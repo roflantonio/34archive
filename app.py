@@ -89,6 +89,7 @@ class App:
         self.gallery_root = None
         self.gallery_dirty = True
         self.active_page = None
+        self.browser_process = None
         self.sounds = Sounds(self.config.get("sounds", True))
         self.last_folder = self.config.get("last_folder", "")
         self.groups = []
@@ -158,6 +159,7 @@ class App:
         self.pages = {}
         for key, label, icon, method in (
             ("gallery", "Медиатека", "▦", self.gallery_tab),
+            ("browser", "Браузер", "◇", self.browser_tab),
             ("import", "Импорт", "⇩", self.import_tab),
             ("download", "Выгрузка", "↻", self.download_tab),
             ("duplicates", "Дубликаты", "▣", self.duplicates_tab),
@@ -191,6 +193,45 @@ class App:
             page, self.button, self.refresh_gallery, lambda: self.show_page("import"),
             self.open_media, self.sounds,
         )
+
+    def browser_tab(self, page):
+        ttk.Label(
+            page, text="Поиск по тегам, группы вкладок и сохранение в коллекцию.",
+            style="Muted.TLabel",
+        ).pack(anchor="w", pady=(2, 12))
+        self.button(page, "Открыть окно браузера", self.open_browser, accent=True).pack(anchor="w")
+
+    def open_browser(self):
+        if sys.platform != "win32":
+            messagebox.showinfo("Браузер", "Окно браузера доступно в версии для Windows.", parent=self.window)
+            return
+        if self.browser_process is not None and self.browser_process.poll() is None:
+            self.status.set("Окно браузера уже открыто")
+            return
+        try:
+            root = self.root()
+            if getattr(sys, "frozen", False):
+                directory = Path(sys.executable).resolve().parent / "browser"
+            else:
+                directory = Path(__file__).resolve().parent / "browser" / "bin" / "Release" / "net48"
+            binary = directory / "34archive.Browser.exe"
+            if not binary.is_file():
+                raise FileNotFoundError("Распакуйте ZIP целиком, включая папку browser.")
+            self.browser_process = subprocess.Popen([str(binary), "--archive", str(root)])
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Браузер", explain(error), parent=self.window)
+            return
+        self.status.set("Окно браузера открыто")
+        self.window.after(1200, self.watch_browser)
+
+    def watch_browser(self):
+        if self.browser_process.poll() is None:
+            self.window.after(1200, self.watch_browser)
+            return
+        self.browser_process = None
+        self.gallery_dirty = True
+        if self.active_page == "gallery" and not self.closing:
+            self.refresh_gallery()
 
     def show_page(self, key):
         previous = self.active_page

@@ -7,3 +7,5 @@ dist/
 *.session*
 .34archive*
 Telegram Archive/
+browser/bin/
+browser/obj/

@@ -25,6 +25,11 @@ PAGE_SIZE = 12
 ALL_CATEGORIES = "Все типы"
 ALL_DATES = "Все даты"
 NO_DATE = "Без даты"
+ALL_ALBUMS = "Все альбомы"
+BROWSER_ALBUMS = {
+    "Канал Rule34": "Коллекция браузера",
+    "Канал Rule34 — Нету в ТГК": "Нету в ТГК",
+}
 
 TELEGRAM_DATE = re.compile(
     r"(?:^|[@_ ])(?P<day>\d{2})[-.](?P<month>\d{2})[-.](?P<year>\d{4})(?!\d)"
@@ -44,6 +49,10 @@ class Media:
     @property
     def category(self):
         return self.path.parent.name
+
+    @property
+    def album(self):
+        return BROWSER_ALBUMS.get(self.path.parent.parent.name)
 
     @property
     def name(self):
@@ -136,6 +145,7 @@ class Gallery:
         self.caption_font = font.Font(page, family=FONT, size=10)
         self.category = tk.StringVar(value=ALL_CATEGORIES)
         self.date = tk.StringVar(value=ALL_DATES)
+        self.album = tk.StringVar(value=ALL_ALBUMS)
         self.detail = tk.StringVar(value="")
         self.counter = tk.StringVar(value="")
         self.preview_timer = self.page.after(36, self.read_previews)
@@ -148,6 +158,10 @@ class Gallery:
         )
         self.category_box.pack(side="left")
         self.category_box.bind("<<ComboboxSelected>>", self.filter_changed)
+        self.album_box = ttk.Combobox(
+            controls, state="readonly", textvariable=self.album, width=17,
+        )
+        self.album_box.bind("<<ComboboxSelected>>", self.filter_changed)
         self.date_box = ttk.Combobox(
             controls, values=(ALL_DATES,), state="readonly", textvariable=self.date, width=15, height=15,
         )
@@ -210,16 +224,26 @@ class Gallery:
     def set_media(self, items):
         self.items = items
         self.cache.clear()
+        albums = {item.album for item in items if item.album is not None}
+        if albums:
+            self.album_box.configure(values=(ALL_ALBUMS, *(name for name in BROWSER_ALBUMS.values() if name in albums)))
+            self.album_box.pack(side="left", padx=(7, 0), before=self.date_box)
+        else:
+            self.album_box.pack_forget()
         self.reset_filters()
 
     def reset_filters(self):
         self.category.set(ALL_CATEGORIES)
         self.date.set(ALL_DATES)
+        self.album.set(ALL_ALBUMS)
         self.filter_changed()
 
     def filter_changed(self, _=None):
         category = self.category.get()
-        items = self.items if category == ALL_CATEGORIES else [item for item in self.items if item.category == category]
+        album = self.album.get()
+        items = [item for item in self.items
+                 if (category == ALL_CATEGORIES or item.category == category)
+                 and (album == ALL_ALBUMS or item.album == album)]
         days = tuple(dict.fromkeys(item.day for item in items))
         selected = self.date.get()
         self.date_box.configure(values=(ALL_DATES, *days))
