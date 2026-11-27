@@ -248,7 +248,7 @@ class App:
     def create_desktop_shortcut(self):
         self.start(
             "Обновление ярлыка…",
-            lambda: desktop_shortcut.create(Path(sys.executable), APP_ICON, DATA),
+            lambda: desktop_shortcut.create(media_tools.browser_binary(), Path(sys.executable), APP_ICON, DATA),
             lambda _: self.status.set("Ярлык 34archive с новым значком готов на рабочем столе."),
         )
 

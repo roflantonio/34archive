@@ -14,6 +14,19 @@ namespace ArchiveBrowser
         [STAThread]
         private static int Main(string[] arguments)
         {
+            if (arguments.Length == 3 && arguments[0] == "--desktop-shortcut")
+            {
+                try
+                {
+                    return DesktopShortcut.Create(arguments[1], arguments[2],
+                        Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
+                                              error is ArgumentException || error is System.Runtime.InteropServices.COMException)
+                {
+                    return 1;
+                }
+            }
             bool smoke = Array.IndexOf(arguments, "--self-test") >= 0;
             string playerFile = ValueAfter(arguments, "--player");
             bool player = playerFile != null;
@@ -181,6 +194,7 @@ namespace ArchiveBrowser
 
         internal static async Task Run(string directory)
         {
+            DesktopShortcut.Verify(directory, Application.ExecutablePath);
             Assert(BrowserPolicy.CanNavigate("https://media.rule34.xxx/files/image.jpg"), "media host");
             Assert(!BrowserPolicy.CanNavigate("https://rule34.xxx.outside.example/image.jpg"), "lookalike hostname");
             Assert(!BrowserPolicy.CanNavigate("https://rule34.xxx@outside.example/image.jpg"), "userinfo");
