@@ -14,9 +14,14 @@ namespace ArchiveBrowser
         private static int Main(string[] arguments)
         {
             bool smoke = Array.IndexOf(arguments, "--self-test") >= 0;
+            string playerFile = ValueAfter(arguments, "--player");
+            bool player = playerFile != null;
+            string errorLog = Path.Combine(Path.GetTempPath(), player ? "34archive-player-test.log" :
+                                           "34archive-browser-test.log");
             string directory = smoke
                 ? Path.Combine(Path.GetTempPath(), "34archive-browser-" + Guid.NewGuid().ToString("N"))
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "34archive", "browser");
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "34archive",
+                               player ? "player" : "browser");
             int flag = Array.IndexOf(arguments, "--archive");
             int parentFlag = Array.IndexOf(arguments, "--parent");
             IntPtr parent = parentFlag >= 0 && parentFlag + 1 < arguments.Length &&
@@ -27,10 +32,29 @@ namespace ArchiveBrowser
             try
             {
                 System.Net.ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-                if (smoke)
+                if (smoke && !player)
                     Tests.Run(directory).GetAwaiter().GetResult();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                if (player)
+                {
+                    using (var window = new PlayerWindow(playerFile, ValueAfter(arguments, "--ffmpeg"), directory,
+                                                         Array.IndexOf(arguments, "--loop") >= 0, smoke, parent))
+                    using (var timer = new System.Windows.Forms.Timer { Interval = 29000 })
+                    {
+                        if (smoke)
+                        {
+                            timer.Tick += (_, __) =>
+                            {
+                                File.WriteAllText(errorLog, "The player did not report playback.");
+                                window.Close();
+                            };
+                            timer.Start();
+                        }
+                        Application.Run(window);
+                        return window.ExitStatus;
+                    }
+                }
                 using (var window = new BrowserWindow(directory, archive, smoke, parent))
                 {
                     using (var timer = new System.Windows.Forms.Timer { Interval = 29000 })
@@ -55,7 +79,7 @@ namespace ArchiveBrowser
                 if (!smoke)
                     MessageBox.Show(error.Message, "34archive", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 else
-                    File.WriteAllText(Path.Combine(Path.GetTempPath(), "34archive-browser-test.log"), error.ToString());
+                    File.WriteAllText(errorLog, error.ToString());
                 return 1;
             }
             finally
@@ -67,6 +91,12 @@ namespace ArchiveBrowser
                     catch (UnauthorizedAccessException) { }
                 }
             }
+        }
+
+        private static string ValueAfter(string[] arguments, string key)
+        {
+            int index = Array.IndexOf(arguments, key);
+            return index >= 0 && index + 1 < arguments.Length ? arguments[index + 1] : null;
         }
     }
 

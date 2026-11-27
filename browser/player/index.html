@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; media-src 'self'">
+<title>34archive</title>
+<link rel="stylesheet" href="player.css">
+<script defer src="player.js"></script>
+</head>
+<body>
+<main id="player">
+  <video id="media" playsinline preload="metadata" aria-label="Медиа"></video>
+  <p id="message" role="status">Загрузка…</p>
+  <div id="controls" aria-label="Управление воспроизведением">
+    <input id="timeline" type="range" min="0" max="1" step="0.05" value="0" aria-label="Позиция" disabled>
+    <div id="toolbar">
+      <button type="button" id="play" title="Воспроизвести" aria-label="Воспроизвести" disabled>▶</button>
+      <output id="time">0:00 / 0:00</output>
+      <span class="spacer"></span>
+      <button type="button" id="mute" title="Звук" aria-label="Выключить звук">◖))</button>
+      <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Громкость">
+      <label for="speed" class="sr-only">Скорость</label>
+      <select id="speed" title="Скорость">
+        <option value="0.5">0,5×</option>
+        <option value="0.75">0,75×</option>
+        <option value="1" selected>1×</option>
+        <option value="1.25">1,25×</option>
+        <option value="1.5">1,5×</option>
+        <option value="2">2×</option>
+      </select>
+      <button type="button" id="full" title="Во весь экран" aria-label="Во весь экран">⛶</button>
+    </div>
+  </div>
+</main>
+</body>
+</html>

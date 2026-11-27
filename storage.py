@@ -14,6 +14,8 @@ CATEGORIES = (
     "Изображения", "GIF", "Видео", "Видеокружки", "Аудио", "Голосовые",
     "Стикеры", "Документы",
 )
+LIBRARY_TYPES = ("Изображения", "GIF", "Видео")
+LIBRARY_FOLDERS = (*LIBRARY_TYPES, "Видеокружки")
 TRASH = ".34archive-trash"
 INDEX = "Публикации.html"
 IMPORTED_CHANNEL_SUFFIX = " (экспорт)"
@@ -44,6 +46,10 @@ def channel_folders(root):
 
 def is_export_thumbnail(folder, path):
     # Version 1.1 used slot four for Telegram Desktop's generated thumbnails.
+    if path.name.lower().endswith(("_thumb.jpg", "_thumb.jpeg", "_thumb.png", "_thumb.webp")):
+        stem = path.stem.rsplit("_", 1)[0]
+        if Path(stem).suffix.lower() in {".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif"}:
+            return True
     return (
         folder.name.endswith(IMPORTED_CHANNEL_SUFFIX)
         and path.parent.name == "Изображения"

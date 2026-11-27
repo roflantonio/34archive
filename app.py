@@ -16,9 +16,12 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from PIL import Image, ImageOps, ImageTk
 from telethon import errors
 
+import comics
 import desktop_import
 import duplicates
 import media_library
+import media_tools
+from comics_view import ComicsView
 import telegram_archive as telegram
 from appearance import (
     ACCENT, BG, FONT, INK, MUTED, SIDEBAR, SURFACE, Navigation, Sounds, apply_theme, nav_icon, pill,
@@ -92,12 +95,14 @@ class App:
         self.gallery_dirty = True
         self.active_page = None
         self.browser_process = None
+        self.player_window = None
         self.sounds = Sounds(self.config.get("sounds", True))
         self.last_folder = self.config.get("last_folder", "")
         self.groups = []
         self.rows = {}
         self.group_rows = {}
         self.marked = set()
+        self.duplicates_moved = 0
         self.trash_rows = {}
         self.thumbnails = [None, None]
 
@@ -150,7 +155,7 @@ class App:
         ttk.Label(directory, text="Папка архива", style="Muted.Panel.TLabel").pack(side="left", padx=(0, 11))
         entry = ttk.Entry(directory, textvariable=self.directory)
         entry.pack(side="left", fill="x", expand=True)
-        entry.bind("<Return>", lambda _: self.refresh_gallery() if self.active_page == "gallery" else None)
+        entry.bind("<Return>", lambda _: self.refresh_archive_view())
         self.button(directory, "Сменить…", self.choose_folder).pack(side="left", padx=6)
         self.button(directory, "Открыть папку", self.open_root).pack(side="left")
 
@@ -162,6 +167,7 @@ class App:
         self.pages = {}
         for key, label, method in (
             ("gallery", "Медиатека", self.gallery_tab),
+            ("comics", "Комиксы", self.comics_tab),
             ("browser", "Браузер", self.browser_tab),
             ("import", "Импорт", self.import_tab),
             ("download", "Выгрузка", self.download_tab),
@@ -192,8 +198,11 @@ class App:
     def gallery_tab(self, page):
         self.gallery = media_library.Gallery(
             page, self.button, self.refresh_gallery, lambda: self.show_page("import"),
-            self.open_media, self.sounds,
+            self.open_media, lambda item: self.comics.choose_for_image(item), self.sounds,
         )
+
+    def comics_tab(self, page):
+        self.comics = ComicsView(page, self)
 
     def browser_tab(self, page):
         self.browser_surface = tk.Frame(page, bg=BG, bd=0, highlightthickness=0)
@@ -216,13 +225,7 @@ class App:
             return
         try:
             root = self.root()
-            if getattr(sys, "frozen", False):
-                directory = Path(sys.executable).resolve().parent / "browser"
-            else:
-                directory = Path(__file__).resolve().parent / "browser" / "bin" / "Release" / "net48"
-            binary = directory / "34archive.Browser.exe"
-            if not binary.is_file():
-                raise FileNotFoundError("Распакуйте ZIP целиком, включая папку browser.")
+            binary = media_tools.browser_binary()
             self.browser_surface.update_idletasks()
             parent = str(self.browser_surface.winfo_id())
             self.browser_placeholder.pack_forget()
@@ -260,6 +263,8 @@ class App:
             self.active_page = key
             if key == "browser":
                 self.window.after_idle(self.open_browser)
+        if key == "comics":
+            self.comics.refresh()
         if key == "gallery":
             try:
                 if self.gallery_dirty or self.gallery_root != self.root():
@@ -291,10 +296,58 @@ class App:
             path = item.path
             if path.resolve() != path or not path.is_file():
                 raise FileNotFoundError("Файл больше не находится в архиве.")
-            supported = path.suffix.lower() in PLAYABLE | duplicates.STILL_EXTENSIONS
-            reveal(path if supported else path.parent)
+            if item.is_playable:
+                self.play_media(item)
+            else:
+                supported = path.suffix.lower() in PLAYABLE | duplicates.STILL_EXTENSIONS
+                reveal(path if supported else path.parent)
         except (OSError, ValueError) as error:
             messagebox.showerror("Медиатека", explain(error), parent=self.window)
+
+    def play_media(self, item):
+        if sys.platform != "win32":
+            raise OSError("Встроенный плеер доступен в сборке для Windows.")
+        binary = media_tools.browser_binary()
+        if self.player_window is not None:
+            self.player_window.destroy()
+        player = self.player_window = tk.Toplevel(self.window, bg=BG)
+        player.title(f"{item.name} — 34archive")
+        player.geometry("980x670")
+        player.minsize(620, 420)
+        player.transient(self.window)
+        bar = ttk.Frame(player, padding=(12, 8))
+        bar.pack(fill="x")
+        ttk.Button(bar, text="Закрыть", command=player.destroy).pack(side="right")
+        ttk.Label(bar, text=item.name, width=72, anchor="w").pack(side="left", fill="x", expand=True)
+        surface = tk.Frame(player, bg=BG, bd=0, highlightthickness=0)
+        surface.pack(fill="both", expand=True)
+        surface.update_idletasks()
+        args = [str(binary), "--player", str(item.path), "--parent", str(surface.winfo_id())]
+        ffmpeg = media_tools.ffmpeg_path()
+        if ffmpeg:
+            args.extend(("--ffmpeg", ffmpeg))
+        if item.category == "GIF":
+            args.append("--loop")
+        try:
+            process = subprocess.Popen(args)
+        except OSError:
+            player.destroy()
+            raise
+
+        def closed(event):
+            if event.widget == player:
+                # The child exits when DockedWindow notices that its host was closed.
+                self.player_window = None
+
+        def watch():
+            if process.poll() is None:
+                player.after(500, watch)
+            elif process.returncode:
+                ttk.Label(surface, text="Плеер не запустился. Проверьте установку Microsoft Edge WebView2.",
+                          wraplength=470).pack(pady=20)
+
+        player.bind("<Destroy>", closed)
+        player.after(500, watch)
 
     def sound_text(self):
         return "Звук включён" if self.sounds.enabled else "Звук выключен"
@@ -468,12 +521,17 @@ class App:
         path = filedialog.askdirectory(parent=self.window, title="Папка архива Telegram")
         if path:
             self.directory.set(path)
-            if self.active_page == "gallery":
-                self.refresh_gallery()
+            self.refresh_archive_view()
             try:
                 self.save_config()
             except OSError as error:
                 messagebox.showerror("Папка архива", explain(error), parent=self.window)
+
+    def refresh_archive_view(self):
+        if self.active_page == "gallery":
+            self.refresh_gallery()
+        elif self.active_page == "comics":
+            self.comics.refresh()
 
     def open_root(self):
         try:
@@ -797,17 +855,24 @@ class App:
 
         def run():
             with archive_lock(root):
-                return root, *duplicates.scan(root, self.report, self.check)
+                groups, errors_found = duplicates.scan(root, self.report, self.check)
+                groups, moved, failures = duplicates.remove_exact(root, groups, self.report, self.check)
+                return root, groups, errors_found + failures, len(moved)
 
         def done(result):
             self.scanned(result)
+            if self.duplicates_moved:
+                self.gallery_dirty = True
+                self.display_trash((root, trash_entries(root)))
+                if self.active_page == "comics":
+                    self.comics.refresh()
             if automatic and self.groups:
                 self.show_page("duplicates")
 
         self.start("Поиск файлов архива…", run, done)
 
     def scanned(self, result):
-        self.result_root, self.groups, errors_found = result
+        self.result_root, self.groups, errors_found, self.duplicates_moved = result
         self.marked.clear()
         self.rows.clear()
         self.group_rows.clear()
@@ -826,7 +891,7 @@ class App:
         else:
             self.show_preview(0, None)
             self.show_preview(1, None)
-        self.status.set("Поиск завершён")
+        self.status.set(f"Точных копий в корзине · {self.duplicates_moved}" if self.duplicates_moved else "Поиск завершён")
         self.update_summary()
         if errors_found:
             self.log_event(f"При поиске пропущено файлов · {len(errors_found)}")
@@ -836,7 +901,8 @@ class App:
     def update_summary(self):
         exact = sum(group.exact for group in self.groups)
         self.summary.set(
-            f"Точные группы · {exact}    Похожие группы · {len(self.groups) - exact}    "
+            f"Автоматически в корзине · {self.duplicates_moved}    Осталось точных групп · {exact}    "
+            f"Похожие группы · {len(self.groups) - exact}    "
             f"Отмечено файлов · {len(self.marked)}"
         )
 
@@ -922,6 +988,14 @@ class App:
                 self.check()
                 if any(not file.unchanged() for group in affected for file in group.files):
                     raise ValueError("Файлы изменились после поиска. Запустите поиск ещё раз.")
+                replacements = {}
+                for group in affected:
+                    if group.exact:
+                        keep = next(file.path for file in group.files if file.path not in selected)
+                        for file in group.files:
+                            if file.path in selected:
+                                replacements[file.path.relative_to(root).as_posix()] = keep.relative_to(root).as_posix()
+                comics.relink(root, replacements)
                 moved, failures = put_in_trash(root, sorted(selected))
                 failures.extend(refresh_indexes(root / path.parts[0] for path in moved))
                 return root, moved, failures
@@ -931,7 +1005,7 @@ class App:
     def trashed(self, result):
         root, moved, failures = result
         self.gallery_dirty = True
-        self.scanned((root, [], []))
+        self.scanned((root, [], [], 0))
         self.summary.set("Запустите поиск ещё раз, чтобы обновить результаты.")
         self.status.set(f"В корзину перемещено файлов · {len(moved)}")
         self.display_trash((root, trash_entries(root)))

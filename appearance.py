@@ -20,16 +20,16 @@ except ImportError:
     winsound = None
 
 
-BG = "#11121b"
-SIDEBAR = "#0d0e16"
-SURFACE = "#1a1c29"
-CARD = "#242637"
-OUTLINE = "#313448"
-INK = "#f3f3fb"
-MUTED = "#a7abc1"
-ACCENT = "#b6a3ff"
-ON_ACCENT = "#17122b"
-FOCUS = "#383052"
+BG = "#101421"
+SIDEBAR = "#0b101b"
+SURFACE = "#192132"
+CARD = "#232f45"
+OUTLINE = "#2e3d57"
+INK = "#f5f7ff"
+MUTED = "#a6b4cd"
+ACCENT = "#88aaff"
+ON_ACCENT = "#10172c"
+FOCUS = "#263c66"
 WARNING = "#ffb7b6"
 FONT = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
 
@@ -64,15 +64,15 @@ def apply_theme(window):
         style.element_create(name, "image", normal, *states[1:], border=11, sticky="nswe")
 
     surface("App.Quiet.button", [
-        ("", CARD, OUTLINE), ("disabled", SURFACE, None), ("pressed", "#302941", None),
-        ("focus", CARD, ACCENT), ("active", "#303249", None),
+        ("", CARD, OUTLINE), ("disabled", SURFACE, None), ("pressed", "#253b62", None),
+        ("focus", CARD, ACCENT), ("active", "#2b3b55", None),
     ])
     surface("App.Accent.button", [
-        ("", ACCENT, None), ("disabled", "#34314b", None), ("pressed", "#9b87d9", None),
-        ("focus", "#c9baff", "#f2edff"), ("active", "#c6b5ff", None),
+        ("", ACCENT, None), ("disabled", "#25354d", None), ("pressed", "#6389df", None),
+        ("focus", "#a8bfff", "#eaf0ff"), ("active", "#a5bcff", None),
     ])
     surface("App.Input.field", [
-        ("", "#151722", OUTLINE), ("focus", "#171923", ACCENT),
+        ("", "#141c2b", OUTLINE), ("focus", "#192438", ACCENT),
     ])
     surface("App.Panel.border", [("", SURFACE, OUTLINE)])
     window._rounded_styles = images
@@ -84,7 +84,7 @@ def apply_theme(window):
         style.configure(name, padding=(14, 7), anchor="center")
     style.map("TButton", foreground=[("disabled", "#80849a")])
     style.configure("Accent.TButton", font=(FONT, 10, "bold"))
-    style.map("Accent.TButton", foreground=[("disabled", "#a6a0ba"), ("!disabled", ON_ACCENT)])
+    style.map("Accent.TButton", foreground=[("disabled", "#8c9cb8"), ("!disabled", ON_ACCENT)])
     style.layout("TEntry", [("App.Input.field", {"sticky": "nswe", "children": [
         ("Entry.padding", {"sticky": "nswe", "children": [("Entry.textarea", {"sticky": "nswe"})]})
     ]})])
@@ -134,6 +134,8 @@ def nav_icon(canvas, key, color, x=16, y=14):
     shapes = {
         "gallery": [[(1, 2), (7, 2), (7, 8), (1, 8), (1, 2)], [(11, 2), (17, 2), (17, 8), (11, 8), (11, 2)],
                     [(1, 12), (7, 12), (7, 18), (1, 18), (1, 12)], [(11, 12), (17, 12), (17, 18), (11, 18), (11, 12)]],
+        "comics": [[(1, 3), (7, 3), (9, 5), (11, 3), (17, 3), (17, 16), (11, 16),
+                    (9, 18), (7, 16), (1, 16), (1, 3)], [(9, 5), (9, 17)]],
         "browser": [[(1, 4), (17, 4), (17, 17), (1, 17), (1, 4)], [(1, 8), (17, 8)], [(4, 6), (6, 6)]],
         "import": [[(9, 1), (9, 12)], [(5, 8), (9, 12), (13, 8)], [(2, 10), (2, 17), (16, 17), (16, 10)]],
         "download": [[(3, 6), (6, 3), (13, 3), (16, 6), (16, 10)], [(12, 8), (16, 12), (18, 8)],

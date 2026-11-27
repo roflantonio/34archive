@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from storage import CATEGORIES, channel_folders, is_export_thumbnail
+from storage import LIBRARY_FOLDERS, channel_folders, is_export_thumbnail, put_in_trash, refresh_indexes
 
 STILL_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".heic", ".gif"}
 DISTANCE = 6
@@ -39,7 +39,7 @@ class Group:
 
 def media_paths(root):
     for folder in channel_folders(root):
-        for name in CATEGORIES:
+        for name in LIBRARY_FOLDERS:
             category = folder / name
             if not category.is_dir() or category.resolve() != category:
                 continue
@@ -93,6 +93,48 @@ def near_groups(images, check):
             for band in bands:
                 buckets[band].append(image_index)
     return [Group(False, tuple(files)) for files in groups.values()]
+
+
+def remove_exact(root, groups, report, check):
+    from comics import relink
+
+    remaining = []
+    moved = []
+    failures = []
+    exact = [group for group in groups if group.exact]
+    report(f"Точные копии · {sum(len(group.files) - 1 for group in exact)}")
+    replacements = {}
+    candidates = []
+    for group in exact:
+        check()
+        if any(not file.unchanged() for file in group.files):
+            remaining.append(group)
+            failures.append(f"{group.files[0].path.name} · файлы изменились, запустите поиск снова")
+            continue
+        keep = group.files[0].path.relative_to(root).as_posix()
+        for file in group.files[1:]:
+            replacements[file.path.relative_to(root).as_posix()] = keep
+        candidates.append(group)
+
+    # Save references first. If an individual move fails, the new reference still
+    # points to a byte-for-byte copy of the page.
+    check()
+    relink(root, replacements)
+    for group in candidates:
+        keep, *copies = group.files
+        if not keep.unchanged():
+            remaining.append(group)
+            continue
+        stable = [file.path for file in copies if file.unchanged()]
+        paths, errors = put_in_trash(root, stable)
+        moved.extend(paths)
+        failures.extend(errors)
+        removed = set(paths)
+        left = tuple(file for file in group.files if file.path.relative_to(root) not in removed)
+        if len(left) > 1:
+            remaining.append(Group(True, left))
+    failures.extend(refresh_indexes(root / path.parts[0] for path in moved))
+    return remaining + [group for group in groups if not group.exact], moved, failures
 
 
 def scan(root, report, check):

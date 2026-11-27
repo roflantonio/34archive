@@ -18,16 +18,18 @@ from PIL import Image, ImageOps, ImageTk
 
 from appearance import ACCENT, BG, FONT, INK, MUTED, OUTLINE, SIDEBAR, SURFACE
 from duplicates import STILL_EXTENSIONS, media_paths
+from media_tools import video_poster
 from picture_viewer import PictureViewer
-from storage import CATEGORIES, FILES_EXPORT_SUFFIX, channel_folders
+from storage import FILES_EXPORT_SUFFIX, LIBRARY_TYPES, channel_folders
 
 PAGE_SIZE = 12
-ALL_CATEGORIES = "Все типы"
+ALL_CATEGORIES = "Всё"
 ALL_DATES = "Все даты"
 NO_DATE = "Без даты"
 ALL_ALBUMS = "Все альбомы"
 RECOVERED_ALBUM = "Файлы экспорта"
 BROWSER_ALBUMS = {
+    "Канал Комиксы": "Страницы комиксов",
     "Канал Rule34": "Коллекция браузера",
     "Канал Rule34 — Нету в ТГК": "Нету в ТГК",
 }
@@ -49,7 +51,10 @@ class Media:
 
     @property
     def category(self):
-        return self.path.parent.name
+        folder = self.path.parent.name
+        if self.path.suffix.lower() == ".gif":
+            return "GIF"
+        return "Видео" if folder == "Видеокружки" else folder
 
     @property
     def album(self):
@@ -74,7 +79,11 @@ class Media:
 
     @property
     def is_photo(self):
-        return self.path.suffix.lower() in STILL_EXTENSIONS and self.category not in ("GIF", "Стикеры")
+        return self.category == "Изображения" and self.path.suffix.lower() in STILL_EXTENSIONS
+
+    @property
+    def is_playable(self):
+        return self.category in ("GIF", "Видео")
 
 
 def date_in_name(name):
@@ -131,9 +140,10 @@ def preview_image(path, size):
 
 
 class Gallery:
-    def __init__(self, page, button, refresh, go_import, open_file, sounds):
+    def __init__(self, page, button, refresh, go_import, open_file, add_to_comic, sounds):
         self.page = page
         self.open_file = open_file
+        self.add_to_comic = add_to_comic
         self.sounds = sounds
         self.items = []
         self.filtered = []
@@ -152,14 +162,17 @@ class Gallery:
         self.counter = tk.StringVar(value="")
         self.preview_timer = self.page.after(36, self.read_previews)
 
+        categories = ttk.Frame(page)
+        categories.pack(fill="x", pady=(0, 10))
+        self.type_buttons = {}
+        for name in (ALL_CATEGORIES, *LIBRARY_TYPES):
+            tab = ttk.Button(categories, text=name, command=lambda choice=name: self.select_type(choice))
+            tab.pack(side="left", padx=(0, 7))
+            self.type_buttons[name] = tab
+        button(categories, "Обновить", refresh).pack(side="right")
+
         controls = ttk.Frame(page)
-        controls.pack(fill="x", pady=(0, 14))
-        self.category_box = ttk.Combobox(
-            controls, values=(ALL_CATEGORIES, *CATEGORIES), state="readonly",
-            textvariable=self.category, width=17,
-        )
-        self.category_box.pack(side="left")
-        self.category_box.bind("<<ComboboxSelected>>", self.filter_changed)
+        controls.pack(fill="x", pady=(0, 12))
         self.album_box = ttk.Combobox(
             controls, state="readonly", textvariable=self.album, width=17,
         )
@@ -167,13 +180,12 @@ class Gallery:
         self.date_box = ttk.Combobox(
             controls, values=(ALL_DATES,), state="readonly", textvariable=self.date, width=15, height=15,
         )
-        self.date_box.pack(side="left", padx=7)
+        self.date_box.pack(side="left")
         self.date_box.bind("<<ComboboxSelected>>", self.filter_changed)
         self.slideshow = ttk.Button(
             controls, text="Слайд-шоу", style="Accent.TButton", command=self.start_slideshow, state="disabled",
         )
         self.slideshow.pack(side="right")
-        button(controls, "Обновить", refresh).pack(side="right", padx=(0, 7))
 
         results = ttk.Frame(page)
         results.pack(fill="both", expand=True)
@@ -230,10 +242,12 @@ class Gallery:
         if albums:
             choices = (*BROWSER_ALBUMS.values(), RECOVERED_ALBUM)
             self.album_box.configure(values=(ALL_ALBUMS, *(name for name in choices if name in albums)))
-            self.album_box.pack(side="left", padx=(7, 0), before=self.date_box)
+            self.album_box.pack(side="left", padx=(7, 0))
         else:
             self.album_box.pack_forget()
-        self.reset_filters()
+        if self.album.get() not in albums:
+            self.album.set(ALL_ALBUMS)
+        self.filter_changed()
 
     def reset_filters(self):
         self.category.set(ALL_CATEGORIES)
@@ -241,8 +255,15 @@ class Gallery:
         self.album.set(ALL_ALBUMS)
         self.filter_changed()
 
+    def select_type(self, category):
+        self.sounds.play("select")
+        self.category.set(category)
+        self.filter_changed()
+
     def filter_changed(self, _=None):
         category = self.category.get()
+        for name, button in self.type_buttons.items():
+            button.configure(style="Accent.TButton" if category == name else "TButton")
         album = self.album.get()
         items = [item for item in self.items
                  if (category == ALL_CATEGORIES or item.category == category)
@@ -261,7 +282,7 @@ class Gallery:
 
     def resize(self, event):
         self.canvas.itemconfigure(self.tile_window, width=event.width)
-        columns = 4 if event.width >= 900 else 3 if event.width >= 625 else 2
+        columns = 4 if event.width >= 1140 else 3 if event.width >= 660 else 2
         if columns != self.columns:
             self.columns = columns
             self.render()
@@ -311,34 +332,47 @@ class Gallery:
             cursor="hand2", takefocus=True,
         )
         frame.grid(row=row, column=column, padx=(0, 9), pady=(0, 9), sticky="nsew")
-        preview_box = tk.Frame(frame, height=117, bg=SIDEBAR)
+        preview_box = tk.Frame(frame, height=153, bg=SIDEBAR)
         preview_box.pack(fill="x", padx=1, pady=1)
         preview_box.pack_propagate(False)
         suffix = item.path.suffix.upper().lstrip(".")
         preview = tk.Label(preview_box, text=suffix or item.category, font=(FONT, 15, "bold"),
                            bg=SIDEBAR, fg=MUTED, cursor="hand2")
         preview.pack(fill="both", expand=True)
+        overlay = None
+        if item.is_playable:
+            overlay = tk.Label(preview_box, text="▶  GIF" if item.category == "GIF" else "▶  Видео",
+                               bg=SIDEBAR, fg=INK, padx=8, pady=4, font=(FONT, 9, "bold"),
+                               cursor="hand2")
+            overlay.place(relx=0, rely=1, x=8, y=-8, anchor="sw")
         caption = tk.Label(
             frame, width=1, font=self.caption_font, bg=SURFACE, fg=INK, anchor="w", padx=9, pady=4,
         )
         caption.pack(fill="x")
         name = item.tile_name
         caption.bind("<Configure>", lambda event: self.fit_caption(caption, name, event.width - 18))
-        meta = tk.Label(
-            frame, text=f"{item.day}   ·   {item.category}", bg=SURFACE, fg=MUTED,
-            font=(FONT, 9), anchor="w", padx=9,
-        )
-        meta.pack(fill="x", pady=(0, 7))
-        for widget in (frame, preview, preview_box, caption, meta):
+        details = tk.Frame(frame, bg=SURFACE)
+        details.pack(fill="x", pady=(0, 7))
+        meta = tk.Label(details, text=item.day, bg=SURFACE, fg=MUTED, font=(FONT, 9), anchor="w", padx=9)
+        meta.pack(side="left")
+        if item.is_photo:
+            ttk.Button(details, text="+ В комикс", command=lambda: self.add_to_comic(item)).pack(
+                side="right", padx=5,
+            )
+        widgets = (frame, preview, preview_box, caption, meta)
+        if overlay is not None:
+            widgets += (overlay,)
+        for widget in widgets:
             widget.bind("<Button-1>", lambda _, file=item: self.open_tile(file))
             self.bind_wheel(widget)
         frame.bind("<Return>", lambda _: self.open_tile(item))
-        if item.path.suffix.lower() in STILL_EXTENSIONS:
+        if item.path.suffix.lower() in STILL_EXTENSIONS or item.is_playable:
             if item.path in self.cache:
                 self.cache.move_to_end(item.path)
                 self.show_preview(preview, self.cache[item.path])
             else:
-                future = self.pool.submit(preview_image, item.path, (240, 113))
+                loader = video_poster if item.is_playable and item.path.suffix.lower() != ".gif" else preview_image
+                future = self.pool.submit(loader, item.path, (320, 153))
                 self.queued[future] = (item.path, preview)
 
     def fit_caption(self, label, text, width):

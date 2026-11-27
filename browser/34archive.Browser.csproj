@@ -15,6 +15,7 @@
     <Reference Include="System.Security" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Windows.Forms" />
+    <Content Include="player/**/*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="web/rule34-logo.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

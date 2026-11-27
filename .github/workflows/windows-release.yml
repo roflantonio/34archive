@@ -36,6 +36,24 @@ jobs:
           New-Item -ItemType Directory -Path dist/browser -Force
           Copy-Item browser/bin/Release/net48/* dist/browser -Recurse
           Get-ChildItem dist/browser -Recurse -Include *.pdb,*.xml | Remove-Item
+      - name: Package FFmpeg
+        shell: pwsh
+        run: |
+          $name = 'ffmpeg-n8.1.3-41-ga8029b6528-win64-lgpl-shared-8.1.zip'
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          $unpacked = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+          Invoke-WebRequest "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-27-12-42/$name" -OutFile $zip
+          if ((Get-FileHash $zip).Hash.ToLowerInvariant() -ne 'bb63313643f91add6ab97f546c216b07378476f4953f983c9e1c8875f4ff9558') {
+            throw 'Unexpected FFmpeg checksum'
+          }
+          Expand-Archive $zip $unpacked
+          $base = (Get-ChildItem $unpacked -Directory | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Path dist/media -Force
+          Copy-Item "$base/bin/ffmpeg.exe","$base/bin/*.dll" dist/media
+          Copy-Item FFmpeg.md dist/media
+          Get-ChildItem $base -File | Copy-Item -Destination dist/media
+          dist/media/ffmpeg.exe -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test the browser and collection flows
         timeout-minutes: 3
         shell: pwsh
@@ -53,6 +71,16 @@ jobs:
             if (Test-Path $log) { Get-Content $log }
             throw "34archive embedded browser test failed"
           }
+      - name: Test the embedded media player
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          python tests/dock_player_ui.py dist/browser/34archive.Browser.exe dist/media/ffmpeg.exe
+          if ($LASTEXITCODE -ne 0) {
+            $log = Join-Path $env:TEMP '34archive-player-test.log'
+            if (Test-Path $log) { Get-Content $log }
+            throw "34archive embedded player test failed"
+          }
       - name: Package the application
         run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name 34archive app.py
       - name: Test the packaged application
@@ -63,7 +91,7 @@ jobs:
           if ($process.ExitCode -ne 0) { throw "34archive smoke test failed with exit code $($process.ExitCode)" }
       - name: Create the ZIP
         shell: pwsh
-        run: Compress-Archive -Path dist/34archive.exe,dist/browser,README.md -DestinationPath 34archive-windows-x64.zip
+        run: Compress-Archive -Path dist/34archive.exe,dist/browser,dist/media,README.md -DestinationPath 34archive-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: 34archive-windows-x64
