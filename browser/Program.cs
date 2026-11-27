@@ -92,7 +92,9 @@ namespace ArchiveBrowser
                 "<ul><li class='tag-type-general'><a href='?page=post&s=list&tags=example_tag'>example tag</a></li></ul>" +
                 "<img src='https://outside.example/ad.jpg'><video><source src='https://v.rule34.xxx/clip.mp4'></video>" +
                 "<p>Posted: 2026-11-23</p>");
-            Assert(post.Media.EndsWith("clip.mp4") && post.Date == "2026-11-23" && post.Tags.Count == 1, "post parse");
+            Assert(post.Media.EndsWith("clip.mp4"), "post video");
+            Assert(post.Date == "2026-11-23", "post date");
+            Assert(post.Tags.Count == 1, "post tags");
 
             var storage = new BrowserStorage(Path.Combine(directory, "state"));
             var workspace = new WorkspaceData();

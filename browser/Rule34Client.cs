@@ -181,7 +181,9 @@ namespace ArchiveBrowser
                 output.Media = candidates.FirstOrDefault(candidate => BrowserPolicy.MediaExtension(candidate) != null);
                 if (output.Media == null)
                     throw new InvalidDataException("В публикации не найден доступный медиафайл.");
-                Match date = Regex.Match(HtmlEntity.DeEntitize(root.InnerText), @"\b(?:Posted|Date)\s*:\s*(\d{4}-\d{2}-\d{2})");
+                string text = string.Join(" ", Nodes(root, "//text()[not(ancestor::script) and not(ancestor::style)]")
+                    .Select(node => node.InnerText));
+                Match date = Regex.Match(HtmlEntity.DeEntitize(text), @"\b(?:Posted|Date)\s*:\s*(\d{4}-\d{2}-\d{2})");
                 if (date.Success && DateTime.TryParseExact(date.Groups[1].Value, "yyyy-MM-dd",
                         CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed))
                     output.Date = parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);

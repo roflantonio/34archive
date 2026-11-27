@@ -28,22 +28,14 @@ jobs:
           python -m unittest discover -s tests -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python app.py --smoke-test
-      - name: Package the application
-        run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name 34archive app.py
       - name: Package the browser
         shell: pwsh
         run: |
           dotnet build browser/34archive.Browser.csproj --configuration Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Path dist/browser
+          New-Item -ItemType Directory -Path dist/browser -Force
           Copy-Item browser/bin/Release/net48/* dist/browser -Recurse
           Get-ChildItem dist/browser -Recurse -Include *.pdb,*.xml | Remove-Item
-      - name: Test the packaged application
-        timeout-minutes: 3
-        shell: pwsh
-        run: |
-          $process = Start-Process -FilePath .\dist\34archive.exe -ArgumentList '--smoke-test' -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "34archive smoke test failed with exit code $($process.ExitCode)" }
       - name: Test the browser and collection flows
         timeout-minutes: 3
         shell: pwsh
@@ -61,6 +53,14 @@ jobs:
             if (Test-Path $log) { Get-Content $log }
             throw "34archive browser test failed with exit code $($process.ExitCode)"
           }
+      - name: Package the application
+        run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name 34archive app.py
+      - name: Test the packaged application
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $process = Start-Process -FilePath .\dist\34archive.exe -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "34archive smoke test failed with exit code $($process.ExitCode)" }
       - name: Create the ZIP
         shell: pwsh
         run: Compress-Archive -Path dist/34archive.exe,dist/browser,README.md -DestinationPath 34archive-windows-x64.zip
